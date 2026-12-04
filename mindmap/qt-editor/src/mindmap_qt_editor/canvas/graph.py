@@ -33,7 +33,7 @@ from .items import NodeItem
 
 _TREE_ACTIONS = (
     "properties", "branch_style", "insert_parent", "move_up", "move_down", "fold", "expand_all",
-    "collapse_all", "image", "image_url", "remove_image", "hyperlink", "add_inspiration",
+    "collapse_all", "image", "image_url", "remove_image", "add_inspiration",
     "move_to_inspiration", "attach_inspirations", "group_inspirations", "create_submap",
     "convert_descendants_to_submap", "convert_submap_to_descendants",
     "set_page_reference", "open_page_reference", "clear_page_reference",
@@ -43,6 +43,7 @@ _GRAPH_NODE_PAGE_ACTIONS = (
     "create_detail_page", "enter_detail_page", "delete_detail_page",
     "create_submap", "enter_submap", "favorite_submap", "delete_submap", "node_graph",
 )
+_HYPERLINK_MENU = ("网页链接", ("edit_hyperlink", "hyperlink", "remove_hyperlink"))
 
 
 def _unused_node_ids(nodes, count):
@@ -193,7 +194,7 @@ class GraphCanvasMixin:
             if self._selected_edges:
                 edit_actions += ("delete",)
             return [("", ("graph_layout_group", "graph_add_member", "edit", "favorite_node", "graph_reset_group_size")),
-                    ("", edit_actions), ("页面", _GRAPH_NODE_PAGE_ACTIONS),
+                    ("", edit_actions), ("页面", _GRAPH_NODE_PAGE_ACTIONS), _HYPERLINK_MENU,
                     ("", ("remove_attachment",)), ("", ("undo", "redo")), ("", ("graph_delete_group",))]
         add_node = "add_sibling" if on_canvas else "add_child"
         if node_id is None and self.selection_count == 1:
@@ -207,8 +208,7 @@ class GraphCanvasMixin:
             if self.selection_count >= 2:
                 groups.insert(0, ("", ("graph_create_group",)))
             if self.selection_count == 1:
-                groups.append(("页面", _GRAPH_NODE_PAGE_ACTIONS))
-                groups.append(("", ("remove_attachment",)))
+                groups.extend((("页面", _GRAPH_NODE_PAGE_ACTIONS), _HYPERLINK_MENU, ("", ("remove_attachment",))))
         else:
             groups.append(("", ("paste", "fit", "center", "reset_zoom", "zoom_in", "zoom_out")))
         return [*groups, ("", ("undo", "redo", "graph_remove"))]
@@ -327,7 +327,8 @@ class GraphCanvasMixin:
         updated = graph.with_group_parents(dict.fromkeys(group.member_ids, graph.parent_groups().get(key)))
         updated = replace(updated, groups=tuple(entry for entry in updated.groups if entry.id != key))
         node = self._document.nodes[key]
-        keep_title = (node.favorite or node.attachment or node.detail_page_id or node.submap_id or node.extension_pages
+        keep_title = (node.favorite or node.attachment or node.hyperlink or node.detail_page_id or node.submap_id
+                      or node.extension_pages
                       or any(key in (edge.source, edge.target) for edge in updated.original_edges()))
         if not keep_title:
             updated = updated.with_content(tuple(node for node in updated.nodes if node.id != key), updated.edges)

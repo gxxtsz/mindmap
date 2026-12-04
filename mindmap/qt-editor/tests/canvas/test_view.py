@@ -165,7 +165,7 @@ def test_right_click_menu_routes_canvas_single_and_multiple_selection_and_releas
     assert multi >= {"删除", "复制"} and "页面" not in multi
     assert widget.selected_node_ids() == [first, second]
     widget.select_nodes([second])
-    assert open_at(point) >= {"删除", "页面", "图片和链接"}
+    assert open_at(point) >= {"删除", "页面", "图片", "网页链接"}
 
 
 @pytest.mark.parametrize(

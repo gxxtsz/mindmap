@@ -18,6 +18,7 @@ GRAPH_GROUP_VERSION = 7
 GRAPH_EDGE_ORIGIN_VERSION = 8
 GRAPH_STACK_VERSION = 9
 GRAPH_FAVORITE_VERSION = 10
+GRAPH_HYPERLINK_VERSION = 11
 # 滚动条的原生范围为有符号整数，限制持久坐标以预留 400% 缩放和完整视口余量。
 _MAX_GRAPH_COORDINATE = 100_000_000
 
@@ -34,6 +35,8 @@ class GraphNode:
     attachment 保存关联文件的名称及文档内资源标识。纯图片节点通过 image_id
     引用文档内 SVG，image_width 保存其逻辑显示宽度。favorite 是图内节点自己的
     收藏状态，与节点绑定的文档实体及附属页面分别保存，旧记录缺省为 False。
+    hyperlink 保存图内节点自身的链接地址，空字符串表示没有链接。即使关联附页，
+    地址也随当前图节点独立保存；核心只校验字段类型，读取数据不会打开链接。
     """
 
     id: str
@@ -45,6 +48,7 @@ class GraphNode:
     image_id: str | None = None
     image_width: float | None = None
     favorite: bool = False
+    hyperlink: str = ""
 
     def asset_ids(self):
         """遍历图节点直接引用的文档资源。"""
@@ -258,7 +262,7 @@ class NodeGraph:
         return replace(self, groups=groups).project_edges(self.original_edges())
 
     def to_data(self) -> dict:
-        """编码为独立 JSON 对象，省略默认值、空附件和空分组表。
+        """编码为独立 JSON 对象，省略默认值、空附件、空链接和空分组表。
 
         旧筛选字段写为空数组，节点顺序和手动位置随记录保存。字段异常时抛出
         MindMapError。调用方使用 to_record() 获取与这些字段匹配的版本。
@@ -283,6 +287,10 @@ class NodeGraph:
                     raise MindMapError("图节点收藏状态必须为布尔值")
                 if node.favorite:
                     record["favorite"] = True
+                if not isinstance(node.hyperlink, str):
+                    raise MindMapError("图节点链接必须为字符串")
+                if node.hyperlink:
+                    record["hyperlink"] = node.hyperlink
                 nodes.append(record)
             data = {
                 "nodes": nodes,
@@ -315,12 +323,14 @@ class NodeGraph:
     def to_record(self) -> dict:
         """为原生图写入满足全部字段的最低版本，并返回独立记录。
 
-        节点收藏需要版本十，叠放顺序需要版本九，转接线来源需要版本八。
+        节点链接需要版本十一，节点收藏需要版本十，叠放顺序需要版本九，转接线来源需要版本八。
         可连线的分组需要版本七，图片节点需要版本五，附件需要版本四，
         Markdown 或固定宽度需要版本三，附页绑定需要版本二。
         """
         data = self.to_data()
-        if any("favorite" in node for node in data["nodes"]):
+        if any("hyperlink" in node for node in data["nodes"]):
+            version = GRAPH_HYPERLINK_VERSION
+        elif any("favorite" in node for node in data["nodes"]):
             version = GRAPH_FAVORITE_VERSION
         elif self.stack_order:
             version = GRAPH_STACK_VERSION
@@ -339,19 +349,20 @@ class NodeGraph:
         return {"version": version, "data": data}
 
     @classmethod
-    def from_data(cls, data: dict, *, version: int = GRAPH_FAVORITE_VERSION) -> "NodeGraph":
+    def from_data(cls, data: dict, *, version: int = GRAPH_HYPERLINK_VERSION) -> "NodeGraph":
         """解码原生节点页，校验局部标识、端点、坐标及分组，失败时抛出中文错误。
 
         version 取自原生图封装。版本二增加可选的文档节点绑定，版本三增加可选的
         正文格式和固定宽度，版本四增加附件引用，版本五增加纯图片节点，
         版本六的分组在读取时升级为组节点，原有越层线的端点进入版本八的来源记录。
-        版本十允许节点携带布尔收藏状态，缺省为 False。
+        版本十允许节点携带布尔收藏状态，缺省为 False。版本十一允许节点保存字符串
+        链接，旧版本及缺少链接字段的节点均使用空字符串。
         缺省分组表为空。绑定在本图内唯一，存在性和全局所有权由完整文档校验。
         旧筛选字段只读取和校验。
         """
         from .validation import finite, positive_number, validate_fixed_width
 
-        if type(version) is not int or not 1 <= version <= GRAPH_FAVORITE_VERSION:
+        if type(version) is not int or not 1 <= version <= GRAPH_HYPERLINK_VERSION:
             raise MindMapError("不支持的图数据版本")
         fields = {"nodes", "edges", "positions", "hidden_node_ids"}
         allowed_fields = fields | {"groups"} if version >= LEGACY_GRAPH_GROUP_VERSION else fields
@@ -379,6 +390,8 @@ class NodeGraph:
             allowed.update(("image_id", "image_width"))
         if version >= GRAPH_FAVORITE_VERSION:
             allowed.add("favorite")
+        if version >= GRAPH_HYPERLINK_VERSION:
+            allowed.add("hyperlink")
         for record in data["nodes"]:
             if not isinstance(record, dict) or not required <= record.keys() <= allowed:
                 raise MindMapError("图节点必须包含标识和标题")
@@ -409,8 +422,11 @@ class NodeGraph:
             favorite = record.get("favorite", False)
             if not isinstance(favorite, bool):
                 raise MindMapError("图节点收藏状态必须为布尔值")
+            hyperlink = record.get("hyperlink", "")
+            if not isinstance(hyperlink, str):
+                raise MindMapError("图节点链接必须为字符串")
             nodes.append(GraphNode(key, title, document_id, text_format, fixed_width, attachment,
-                                   image_id, image_width, favorite))
+                                   image_id, image_width, favorite, hyperlink=hyperlink))
         edges = {}
         for pair in data["edges"]:
             if (not isinstance(pair, list) or len(pair) != 2

@@ -247,7 +247,7 @@ class NodeVisual:
     tag_font: QFont
     font: QFont
     has_children: bool
-    # 只保存页面类别，绝不把具体页面 ID 放入可跨节点共享的视觉缓存。
+    # 只保存入口类别。页面 ID 和具体网址由交互层读取当前节点，视觉可跨节点共享。
     page_kinds: tuple[str, ...] = ()
     page_icon_color: QColor | None = None
     # 记录最小高度居中前的内容高度，使编辑草稿增减行数时能准确恢复留白。
@@ -307,25 +307,33 @@ class NodeVisual:
         )
 
     def page_control_rect(self, kind: str) -> QRectF:
-        """返回节点内部的入口命中矩形；缺少该页面时返回空矩形。
+        """返回节点局部坐标下的入口命中矩形；节点不含该入口时返回空矩形。
 
-        页面按钮按详情、子导图、引用的顺序排列；按钮为 32×32，间隔为 2，
-        最右侧保留 14 像素，与节点朝向无关。测量、绘制与命中共用此坐标。
+        图文卡片按 page_kinds 的顺序从左向右排列，使用 32×32 按钮、2 像素间隔和
+        14 像素右边距。纯图片从右上角排布，空间有限时等比缩小按钮，保持各入口独立命中
+        并保留图片原有尺寸。测量、绘制和命中共用此坐标，查询不会修改视觉或节点。
         """
         if kind not in self.page_kinds:
             return QRectF()
+        index, count = self.page_kinds.index(kind), len(self.page_kinds)
         if self.image_only:
-            side = min(PAGE_CONTROL_SIZE, self.width, self.height)
-            margin = min(4.0, (min(self.width, self.height) - side) / 2)
-            return QRectF(self.width - side - margin, margin, side, side)
-        count = len(self.page_kinds)
+            gap = min(PAGE_CONTROL_GAP, self.width / (2 * count))
+            side = min(PAGE_CONTROL_SIZE, (self.width - (count - 1) * gap) / count, self.height)
+            strip = count * side + (count - 1) * gap
+            margin = max(0.0, min(4.0, min(self.width - strip, self.height - side) / 2))
+            x = self.width - strip - margin + index * (side + gap)
+            return QRectF(x, margin, side, side)
         strip = count * PAGE_CONTROL_SIZE + (count - 1) * PAGE_CONTROL_GAP
         x = self.width - PAGE_RIGHT_PADDING - strip
-        x += self.page_kinds.index(kind) * (PAGE_CONTROL_SIZE + PAGE_CONTROL_GAP)
+        x += index * (PAGE_CONTROL_SIZE + PAGE_CONTROL_GAP)
         return QRectF(x, (self.height - PAGE_CONTROL_SIZE) / 2, PAGE_CONTROL_SIZE, PAGE_CONTROL_SIZE)
 
     def paint_page_control(self, painter: QPainter, kind: str) -> None:
-        """在入口中心绘制 16×16 图形；不绘制悬停底色，也不注册导航行为。"""
+        """在指定入口的中心绘制图标，常规按钮使用 16×16 图形，纯图片使用深色衬底。
+
+        painter 由 GUI 线程的调用方借用，kind 缺失时跳过绘制。悬停和点击由调用方处理，
+        该方法不修改节点数据，也不发起页面导航或浏览器打开操作。
+        """
         rect = self.page_control_rect(kind)
         if not rect.isEmpty():
             inset = rect.width() / 4
@@ -394,7 +402,8 @@ class NodeVisual:
                 if node.children and controls:
                     self.paint_fold_control(painter, node)
                 if page_controls:
-                    self.paint_page_control(painter, "attachment")
+                    for kind in self.page_kinds:
+                        self.paint_page_control(painter, kind)
                 return
             # 独立调用仍可请求原有描边；画布把交互高亮交给前景层，正式边框不随
             # 选中或文字焦点变化，避免把根节点同色的加粗描边和新外框重复绘制。
@@ -415,13 +424,13 @@ class NodeVisual:
                 painter.drawRoundedRect(rect, 4, 4)
                 painter.setPen(self.text_color)
                 painter.drawText(rect.adjusted(5, 0, -5, 0), Qt.AlignmentFlag.AlignVCenter, value)
-            if node.note or node.hyperlink:
+            if node.note:
                 painter.setPen(self.text_color)
                 painter.drawText(
                     QRectF(12, self.height - self.content_offset - 22,
                            self.width - self.page_controls_width - 30, 18),
                     Qt.AlignmentFlag.AlignLeft,
-                    ("≡ " if node.note else "") + ("↗" if node.hyperlink else ""),
+                    "≡",
                 )
             if node.children and controls:
                 self.paint_fold_control(painter, node)
@@ -638,9 +647,17 @@ class VisualFactory:
                 width = max(width, x + tag_width + padding)
                 x += tag_width + 6
             y += 22
-        if (node.note or node.hyperlink) and not node.is_image_node:
+        if node.note and not node.is_image_node:
             y += 20
         content_height = y if node.is_image_node else y + _NODE_VERTICAL_PADDING
+        page_targets = (("hyperlink", node.hyperlink), ("attachment", node.attachment))
+        if not node.is_image_node:
+            page_targets = (
+                ("detail", detail_page_id), ("submap", node.submap_id), ("reference", reference),
+                ("graph", GRAPH_PAGE_TYPE in node.extension_pages),
+                ("extension", any(key != GRAPH_PAGE_TYPE for key in node.extension_pages)),
+                *page_targets,
+            )
         visual = NodeVisual(
             width,
             content_height,
@@ -656,12 +673,7 @@ class VisualFactory:
             tag_font,
             font,
             bool(node.children),
-            page_kinds=tuple(kind for kind, target in (
-                ("detail", detail_page_id), ("submap", node.submap_id), ("reference", reference),
-                ("graph", GRAPH_PAGE_TYPE in node.extension_pages),
-                ("extension", any(key != GRAPH_PAGE_TYPE for key in node.extension_pages)),
-                ("attachment", node.attachment),
-            ) if target),
+            page_kinds=tuple(kind for kind, target in page_targets if target),
             content_height=content_height,
             image_only=node.is_image_node,
             favorite=node.favorite,

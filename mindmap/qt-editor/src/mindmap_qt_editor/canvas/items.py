@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from html import escape
 from weakref import ref
 
 from mindmap_core.layouts import resolve_tree_spacing
@@ -192,7 +193,7 @@ class FoldControlItem(QGraphicsObject):
 
 
 class PageControlItem(QGraphicsObject):
-    """节点内部右侧的页面按钮；复用正式视觉几何，静态导出只复用其图形。"""
+    """节点内的页面、链接和附件入口；共用正式几何，静态导出只绘制图形。"""
 
     _kinds = {
         "detail": ("detail_page_id", "查看详情页"),
@@ -200,6 +201,7 @@ class PageControlItem(QGraphicsObject):
         "reference": ("page_reference_root_id", "打开引用页面"),
         "extension": ("extension_pages", "打开扩展详情"),
         "graph": ("extension_pages", "打开图"),
+        "hyperlink": ("hyperlink", "打开链接"),
         "attachment": ("attachment", "打开附件"),
         "svg_import": (None, "正在导入 SVG…"),
     }
@@ -226,7 +228,12 @@ class PageControlItem(QGraphicsObject):
         return item if item is not None and isValid(item) else None
 
     def sync(self, *, pending=False):
-        """跟随正式或编辑预览视觉更新内部命中矩形，不重新计算正文宽度。"""
+        """按正式或编辑预览视觉同步命中矩形，并从当前节点更新提示文本。
+
+        pending 表示尚未完成的附件或 SVG 导入。网址读自当前节点，转义后交给 Qt 提示框，
+        避免同一份共享视觉复用旧地址，也避免把网址中的字符解释成富文本标签。
+        调用应在 GUI 线程进行，图元已销毁时直接返回，不写入文档或触发点击。
+        """
         item = self.node_item
         if item is None:
             return
@@ -248,6 +255,9 @@ class PageControlItem(QGraphicsObject):
         if self.kind == "attachment":
             attachment = item.node.attachment
             self.setToolTip("正在导入附件…" if pending else attachment.name if attachment else self.label)
+        elif self.kind == "hyperlink":
+            url = item.node.hyperlink
+            self.setToolTip(f"<qt>{escape(url)}</qt>" if url else self.label)
         if not self.isVisible():
             self.hovered = False
         self.update()
@@ -268,7 +278,7 @@ class PageControlItem(QGraphicsObject):
         return bool(target)
 
     def boundingRect(self):
-        """返回与共享测量一致的 32×32 点击区域，始终位于所属节点内部。"""
+        """返回共享视觉计算的点击区域副本；纯图片按钮可随图片尺寸缩小。"""
         return QRectF(self._rect)
 
     def hoverEnterEvent(self, event):
@@ -332,6 +342,7 @@ class NodeItem(StaticNodeItem):
         self.reference_control = None
         self.extension_control = None
         self.graph_control = None
+        self.hyperlink_control = None
         self.attachment_control = None
         self.svg_import_control = None
         self._sync_reference_control()
@@ -423,6 +434,7 @@ class NodeItem(StaticNodeItem):
         """同步可选入口和导入状态，隐藏后的控件可复用。"""
         pending_kind = self.owner._pending_file_kind(self.node.id) if self.owner is not None else None
         for kind, attr in (("extension", "extension_control"), ("graph", "graph_control"),
+                           ("hyperlink", "hyperlink_control"),
                            ("attachment", "attachment_control"), ("svg_import", "svg_import_control")):
             control = getattr(self, attr)
             pending = kind == pending_kind and (kind != "attachment" or self.node.attachment is None)

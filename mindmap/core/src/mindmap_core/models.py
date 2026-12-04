@@ -101,6 +101,8 @@ class Node:
     width 为自动测量的换行上限，fixed_width 为可选的固定正文宽度，均使用逻辑
     像素。卡片留白和页面按钮另行计算。metadata 只接受 JSON 数据。
     favorite 表示本节点的收藏状态，默认未收藏。页面收藏由文档单独管理。
+    hyperlink 保存节点自身的链接地址，空字符串表示没有链接。链接随节点保存，
+    由界面在用户主动打开时检查地址并调用系统桌面服务。
     """
 
     text: str = "新节点"
@@ -512,7 +514,7 @@ class MindMapGraphView(MindMapPageView):
     ):
         """以局部 ID 构造扁平画布，附页入口从文档实体投影，节点和连线仍属于当前图。
 
-        节点正文、格式和宽度取自图记录。有绑定时 document_nodes 须提供对应文档
+        节点正文、格式、宽度和链接取自图记录。有绑定时 document_nodes 须提供对应文档
         节点以读取附页入口，调用者应通过引擎修改归属。无绑定的图可省略文档节点表。
         """
         # 图没有中心根和父子关系，大纲按声明顺序显示为平级节点。
@@ -521,7 +523,7 @@ class MindMapGraphView(MindMapPageView):
         for entry in graph.nodes:
             style = {} if entry.fixed_width is None else {"fixed_width": entry.fixed_width}
             node = Node(entry.title, id=entry.id, text_format=entry.text_format, style=style,
-                        attachment=entry.attachment, favorite=entry.favorite)
+                        attachment=entry.attachment, favorite=entry.favorite, hyperlink=entry.hyperlink)
             if entry.image_id is not None:
                 node.image_id, node.image_width = entry.image_id, entry.image_width
                 node.metadata["image_only"] = True

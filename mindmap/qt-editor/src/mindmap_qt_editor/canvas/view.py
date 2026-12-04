@@ -563,6 +563,9 @@ class MindMapView(QGraphicsView):
         if position is not None:
             self._pointer_position = position
         position = self._pointer_position
+        inside = position is not None and self.viewport().rect().contains(position)
+        hit = self.itemAt(position) if inside else None
+        on_control = isinstance(hit, PageControlItem)
         resize_cursor = self.image_resize.cursor_at(position)
         if (self.text_resize.active or self._pan_button == Qt.MouseButton.NoButton
                 and self.press_node is None and not self.graph_edge_edit.owns_left_button
@@ -573,17 +576,15 @@ class MindMapView(QGraphicsView):
                 and self.group_resize.hit_test(position)):
             resize_cursor = Qt.CursorShape.SizeFDiagCursor
         dragging = self.node_drag.active
-        if resize_cursor is not None and not self.panning and not dragging:
+        if (resize_cursor is not None and not self.panning and not dragging
+                and (not on_control or self._active_resize is not None)):
             self._set_hovered_node(None, immediate=True)
             self.viewport().setCursor(resize_cursor)
             return
-        hit = None
-        inside = position is not None and self.viewport().rect().contains(position)
-        if inside:
-            hit = self.itemAt(position)
         edge_cursor = self.graph_edge_edit.update_hover(
             position if inside else None, hit,
-            blocked=self._pan_button != Qt.MouseButton.NoButton or self.press_node is not None or dragging)
+            blocked=on_control or self._pan_button != Qt.MouseButton.NoButton or self.press_node is not None
+            or dragging)
         if edge_cursor is not None:
             self._set_hovered_node(None, immediate=True)
             self.viewport().setCursor(edge_cursor)
@@ -697,6 +698,21 @@ class MindMapView(QGraphicsView):
                 if self.owner.is_editing or self.itemAt(position) is not hit:
                     event.accept()
                     return
+        item = self.itemAt(position)
+        if isinstance(item, PageControlItem) and event.button() == Qt.MouseButton.LeftButton:
+            if item.can_activate():
+                # 缩放后图标可能与前景手柄热区重合。命中入口时优先打开，回调只借用当前节点 ID。
+                key = item.node_item.node.id
+                enter = {"extension": self.owner.extension_page_requested.emit,
+                         "graph": self.owner.open_node_graph,
+                         "hyperlink": self.owner.open_hyperlink,
+                         "attachment": self.owner.open_node_attachment,
+                         "detail": self.owner.enter_detail_page, "submap": self.owner.enter_submap,
+                         "reference": self.owner.open_page_reference}[item.kind]
+                self.owner.call(lambda: enter(key))
+            self._fold_pressed = True
+            event.accept()
+            return
         if (event.button() == Qt.MouseButton.LeftButton and not event.modifiers()
                 and self.group_resize.hit_test(position)):
             self.owner.call(lambda: self.group_resize.begin(position))
@@ -715,25 +731,10 @@ class MindMapView(QGraphicsView):
             self.update_cursor(position)
             event.accept()
             return
-        item = self.itemAt(position)
         handle = self.image_resize.hit_test(position)
-        if (handle is not None and event.button() == Qt.MouseButton.LeftButton
-                and not isinstance(item, PageControlItem)):
+        if handle is not None and event.button() == Qt.MouseButton.LeftButton:
             self.owner.call(lambda: self.image_resize.begin(handle, event.position().toPoint()))
             self.update_cursor(event.position().toPoint())
-            event.accept()
-            return
-        if isinstance(item, PageControlItem) and event.button() == Qt.MouseButton.LeftButton:
-            if item.can_activate():
-                # 切页会释放当前图元，回调只捕获节点 ID，不能在被销毁的按钮实例上继续执行。
-                key = item.node_item.node.id
-                enter = {"extension": self.owner.extension_page_requested.emit,
-                         "graph": self.owner.open_node_graph,
-                         "attachment": self.owner.open_node_attachment,
-                         "detail": self.owner.enter_detail_page, "submap": self.owner.enter_submap,
-                         "reference": self.owner.open_page_reference}[item.kind]
-                self.owner.call(lambda: enter(key))
-            self._fold_pressed = True
             event.accept()
             return
         if isinstance(item, FoldControlItem) and event.button() == Qt.MouseButton.LeftButton:

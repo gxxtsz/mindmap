@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
 from copy import deepcopy
+from dataclasses import replace
 from pathlib import Path
 from types import MappingProxyType
 from uuid import uuid4
@@ -38,9 +39,13 @@ from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QAction, QActionGroup, QColor, QDesktopServices, QKeySequence
 from PySide6.QtNetwork import QNetworkAccessManager, QNetworkReply, QNetworkRequest
 from PySide6.QtWidgets import (
+    QDialog,
+    QDialogButtonBox,
     QFileDialog,
     QGraphicsScene,
     QInputDialog,
+    QLabel,
+    QLineEdit,
     QMenu,
     QMessageBox,
     QToolBar,
@@ -75,6 +80,22 @@ from .view import MIN_ZOOM, MindMapView
 from .view_controls import _ViewControls
 
 _ENGINE_DOCUMENT = MindMapEngine.document
+
+
+def _parse_hyperlink(value: str, *, existing: bool = False) -> QUrl:
+    """解析完整的网页地址，打开旧链接时也接受已有的邮件地址。
+
+    无协议、无主机名或语法错误的网页地址会抛出中文 MindMapError。保留用户
+    输入的地址作为文档字段，解析结果只用于验证和交给系统桌面服务。existing
+    为 True 时沿用旧文件的容错解析，可打开旧地址中尚未转义的空格等字符。
+    """
+    mode = QUrl.ParsingMode.TolerantMode if existing else QUrl.ParsingMode.StrictMode
+    address = QUrl(value, mode)
+    is_web_address = address.scheme() in ("http", "https") and bool(address.host())
+    is_legacy_mail = existing and address.scheme() == "mailto"
+    if address.isValid() and (is_web_address or is_legacy_mail):
+        return address
+    raise MindMapError("请输入以 http:// 或 https:// 开头且包含主机名的完整网址")
 
 
 class MindMapWidget(
@@ -538,7 +559,9 @@ class MindMapWidget(
                 lambda w: w.engine.update_node(w.current_node_id(), image_id=None),
                 True,
             ),
-            ("hyperlink", "打开超链接", None, lambda w: w.open_hyperlink(), False),
+            ("edit_hyperlink", "添加网页链接…", None, lambda w: w.edit_hyperlink(), True),
+            ("hyperlink", "打开网页链接", None, lambda w: w.open_hyperlink(), False),
+            ("remove_hyperlink", "移除网页链接", None, lambda w: w.remove_hyperlink(), True),
             ("create_submap", "创建子导图", None, lambda w: w.create_submap(), True),
             ("convert_descendants_to_submap", "后代转为子导图", None,
              lambda w: w.convert_descendants_to_submap(), True),
@@ -660,6 +683,16 @@ class MindMapWidget(
         reset_width.setVisible(selected_text is not None and "fixed_width" in selected_text.style)
         reset_width.setEnabled(reset_width.isVisible() and self.editable and not editing)
         single_node = self._document.nodes.get(self.current_node_id()) if self.selection_count == 1 else None
+        linked = bool(single_node and single_node.hyperlink)
+        can_edit_link = single_node is not None and self.editable
+        edit_hyperlink = self._actions["edit_hyperlink"]
+        edit_hyperlink.setText("编辑网页链接…" if linked else "添加网页链接…")
+        edit_hyperlink.setVisible(can_edit_link)
+        edit_hyperlink.setEnabled(can_edit_link and not editing)
+        self._actions["hyperlink"].setVisible(linked)
+        self._actions["hyperlink"].setEnabled(linked and not editing)
+        self._actions["remove_hyperlink"].setVisible(linked and can_edit_link)
+        self._actions["remove_hyperlink"].setEnabled(linked and can_edit_link and not editing)
         remove_attachment = self._actions["remove_attachment"]
         remove_attachment.setVisible(single_node is not None and single_node.attachment is not None)
         remove_attachment.setEnabled(remove_attachment.isVisible() and self.editable and not editing)
@@ -711,7 +744,7 @@ class MindMapWidget(
             and (in_inspiration or not self.is_node_selected(self._document.root_id))))
         if not node:
             for name in ("add_child", "add_sibling", "insert_parent", "edit", "delete", "copy", "cut",
-                         "fold", "expand_all", "collapse_all", "move_up", "move_down", "hyperlink"):
+                         "fold", "expand_all", "collapse_all", "move_up", "move_down"):
                 self._actions[name].setEnabled(False)
         converting = self._actions["convert_descendants_to_submap"]
         converting.setVisible(not in_detail and not image_only)
@@ -1382,13 +1415,120 @@ class MindMapWidget(
         if accepted and url:
             self.import_image_url(self.current_node_id(), url)
 
-    def open_hyperlink(self):
-        """通过系统桌面服务打开当前节点链接；遵循已有地址校验，不改变文档及历史。"""
-        address = QUrl(self.engine.get_node(self.current_node_id()).hyperlink)
-        if address.scheme() not in ("http", "https", "mailto"):
-            raise MindMapError("超链接支持 http、https 和 mailto 协议")
+    def _hyperlink_target(self):
+        """读取当前单选节点和网址，以文档代次及页面标识区分同名的图节点。"""
+        if self._disposed or self.selection_count != 1:
+            raise MindMapError("请选择一个节点来修改网页链接")
+        key = self.current_node_id()
+        node = self._document.nodes.get(key)
+        if node is None:
+            raise MindMapError("要修改链接的节点已失效")
+        return self.engine.document_generation, self._view_key(), key, node.hyperlink
+
+    def _prepare_hyperlink_edit(self):
+        """完成当前输入并记录原始链接，供提交时复核锁定的节点与地址。"""
+        self._ensure_editable()
+        target = self._hyperlink_target()
+        self._prepare_page_navigation("请先完成输入法候选，再修改网页链接")
+        return target
+
+    def _commit_hyperlink(self, target, value: str) -> None:
+        """复核后更新链接字段，树与图各自沿用单次可撤销的引擎操作。"""
+        self._ensure_editable()
+        if self._hyperlink_target() != target:
+            raise MindMapError("导图或节点链接已变化，请重新打开链接编辑")
+        _, _, key, previous = target
+        if value == previous:
+            return
+        if self.graph is None:
+            self.engine.update_node(key, hyperlink=value)
+        else:
+            graph = self._read_active_graph()
+            self._write_active_graph(replace(graph, nodes=tuple(
+                replace(node, hyperlink=value) if node.id == key else node for node in graph.nodes
+            )))
+
+    @document_interaction
+    def edit_hyperlink(self) -> None:
+        """在 GUI 线程为单选节点添加或编辑网页链接，支持树节点及图节点。
+
+        对话框预填原网址，取消时不提交。保存时检查 HTTP(S) 协议、主机名和
+        对话框打开后的目标变化。提交失败时在原输入框中保留草稿并显示错误。
+        只读、未单选或初始输入尚未完成时抛出 MindMapError。成功返回 None。
+        """
+        target = self._prepare_hyperlink_edit()
+        previous = target[-1]
+        dialog = QDialog(self)
+        dialog.setWindowTitle("编辑网页链接" if previous else "添加网页链接")
+        layout = QVBoxLayout(dialog)
+        label = QLabel("网页网址", dialog)
+        editor = QLineEdit(previous, dialog)
+        editor.setObjectName("node_hyperlink_input")
+        editor.setPlaceholderText("https://example.com")
+        editor.setAccessibleName(label.text())
+        label.setBuddy(editor)
+        layout.addWidget(label)
+        layout.addWidget(editor)
+        error = QLabel(dialog)
+        error.setObjectName("node_hyperlink_error")
+        error.setTextFormat(Qt.TextFormat.PlainText)
+        error.setStyleSheet(f"color:{self.ui_colors.error};")
+        error.setWordWrap(True)
+        error.hide()
+        layout.addWidget(error)
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel, parent=dialog,
+        )
+        buttons.button(QDialogButtonBox.StandardButton.Ok).setText("保存")
+        buttons.button(QDialogButtonBox.StandardButton.Cancel).setText("取消")
+        layout.addWidget(buttons)
+
+        def submit():
+            try:
+                value = editor.text().strip()
+                if value != previous or not previous:
+                    _parse_hyperlink(value)
+                self._commit_hyperlink(target, value)
+            except MindMapError as exc:
+                error.setText(str(exc))
+                error.show()
+                editor.setFocus()
+                return
+            dialog.accept()
+
+        buttons.accepted.connect(submit)
+        buttons.rejected.connect(dialog.reject)
+        dialog.resize(440, dialog.sizeHint().height())
+        editor.setFocus()
+        try:
+            dialog.exec()
+        finally:
+            if isValid(dialog):
+                dialog.deleteLater()
+
+    @document_interaction
+    def remove_hyperlink(self) -> None:
+        """清除当前单选节点的网址，更新立即进入文档历史，可撤销与重做。
+
+        仅在存活且可编辑的画布上同步调用。选区、页面或链接已改变时抛出
+        MindMapError；已清空的链接不会产生新的历史记录。
+        """
+        self._commit_hyperlink(self._prepare_hyperlink_edit(), "")
+
+    def open_hyperlink(self, node_id: str | None = None) -> None:
+        """通过系统桌面服务打开当前页面的节点链接，只读模式也可调用。
+
+        图标传入命中的节点标识，菜单省略时读取当前选中节点。图节点使用当前
+        图页中的局部标识。HTTP(S) 交给系统默认浏览器，历史邮件地址交给系统
+        邮件应用。目标无链接、地址无效或系统拒绝请求时抛出 MindMapError。
+        在 GUI 线程同步调用，不改变选区、编辑内容或文档历史。
+        """
+        node = self._document.nodes.get(self.current_node_id() if node_id is None else node_id)
+        if self._disposed or node is None or not node.hyperlink:
+            raise MindMapError("此节点没有网页链接")
+        address = _parse_hyperlink(node.hyperlink.strip(), existing=True)
         if not QDesktopServices.openUrl(address):
-            raise MindMapError("无法打开超链接")
+            raise MindMapError("无法打开网页链接")
 
     def export(self, path: str | Path, *, expand_all=False, scale=1.0):
         """导出正式文档；允许宿主提交侧栏输入，不触碰画布原地编辑器中的临时文字。"""
@@ -1551,7 +1691,8 @@ class MindMapWidget(
                       "set_page_reference", "open_page_reference", "clear_page_reference")),
             ("", ("node_graph",)),
             ("灵感", ("add_inspiration", "move_to_inspiration", "attach_inspirations", "group_inspirations")),
-            ("图片和链接", ("image", "image_url", "remove_image", "hyperlink")),
+            ("图片", ("image", "image_url", "remove_image")),
+            ("网页链接", ("edit_hyperlink", "hyperlink", "remove_hyperlink")),
             ("", ("remove_attachment",)),
             ("", ("undo", "redo")),
             ("", self._custom_actions),

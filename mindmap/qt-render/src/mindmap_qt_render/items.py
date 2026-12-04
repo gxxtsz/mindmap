@@ -1,5 +1,7 @@
 """静态节点图元；只负责绘制与命中轮廓，不持有编辑器或交互宿主。"""
 
+from html import escape
+
 from PySide6.QtCore import QRectF
 from PySide6.QtGui import QPainterPath
 from PySide6.QtWidgets import QGraphicsItem, QGraphicsObject
@@ -29,7 +31,7 @@ class NodeItem(QGraphicsObject):
             QGraphicsItem.GraphicsItemFlag.ItemIsSelectable | QGraphicsItem.GraphicsItemFlag.ItemIsFocusable
         )
         # 节点正文、折叠按钮、只读状态的光标由视图按命中位置统一判断。
-        self.setToolTip(node.note or node.hyperlink)
+        self._sync_tooltip()
 
     def update_content(self, node, visual, theme):
         """替换借用的节点及视觉，尺寸变化时通知 Qt 更新空间索引。
@@ -45,8 +47,13 @@ class NodeItem(QGraphicsObject):
         if size_changed or control_changed:
             self.prepareGeometryChange()
         self.node, self.visual, self.theme = node, visual, theme
-        self.setToolTip(node.note or node.hyperlink)
+        self._sync_tooltip()
         self.update()
+
+    def _sync_tooltip(self) -> None:
+        """保留正文的备注提示，显示网址时转义其中可能被 Qt 解析为标记的字符。"""
+        url = self.node.hyperlink
+        self.setToolTip(self.node.note or (f"<qt>{escape(url)}</qt>" if url else ""))
 
     def boundingRect(self):
         """静态控件调用覆盖外侧标记；无控件时只返回节点正文边界。"""
