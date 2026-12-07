@@ -20,6 +20,8 @@ uv run --locked --package mindmap-app mindmap
 
 也可运行 `uv run --locked --package mindmap-app python -m mindmap_app`。
 
+在 Windows x64 上可双击打包后的 `MindMap.exe`，也可从命令行传入下表中的启动参数。构建方法见 [Windows 单文件 EXE](#windows-单文件-exe)。
+
 | 参数 | 用途 |
 | --- | --- |
 | 目录路径 | 打开包含 `mindmap.json` 的导图目录 |
@@ -147,6 +149,17 @@ uv run --locked --no-sync ruff check .
 uv lock --check
 uv build --all-packages
 ```
+
+### Windows 单文件 EXE
+
+在 Windows x64 上安装 `uv`，然后在仓库根目录的 PowerShell 中运行。`uv` 使用 Python 3.12 x64 和锁定的依赖，在独立环境中构建。首次构建会按需下载 Python 和依赖，后续打包使用同一条命令。
+
+```powershell
+uv run --isolated --locked --python 3.12 --all-packages --no-default-groups --group windows-exe --no-editable `
+  python -m PyInstaller --noconfirm --workpath build/windows --distpath dist/windows mindmap.spec
+```
+
+成品为 `dist/windows/MindMap.exe`。可将这一个文件复制到其他 Windows x64 电脑后双击使用。程序将运行依赖解压到系统临时目录，设置仍保存在系统配置目录下的 `mindmap` 中。使用 Git 同步功能时，目标电脑需另行安装 Git。
 
 ## 开发说明
 
