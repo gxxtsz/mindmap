@@ -152,10 +152,10 @@ uv build --all-packages
 
 ### Windows 单文件 EXE
 
-在 Windows x64 上安装 `uv`，然后在仓库根目录的 PowerShell 中运行。`uv` 使用 Python 3.12 x64 和锁定的依赖，在独立环境中构建。首次构建会按需下载 Python 和依赖，后续打包使用同一条命令。
+在 Windows x64 上安装 `uv`，然后在仓库根目录的 PowerShell 中运行。`uv` 使用 Python 3.12 x64 和锁定的依赖，在独立环境中构建。工作区组件采用可编辑安装，PyInstaller 直接读取当前检出的源码和资源。首次构建会按需下载 Python 和依赖，后续打包使用同一条命令。
 
 ```powershell
-uv run --isolated --locked --python 3.12 --all-packages --no-default-groups --group windows-exe --no-editable `
+uv run --isolated --locked --python 3.12 --all-packages --no-default-groups --group windows-exe `
   python -m PyInstaller --noconfirm --workpath build/windows --distpath dist/windows mindmap.spec
 ```
 
