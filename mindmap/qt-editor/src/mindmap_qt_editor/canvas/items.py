@@ -536,7 +536,7 @@ class NodeEditor(QGraphicsTextItem):
         """
         self._base_visual = visual
         self._max_width = float(node.style.get("width", DEFAULT_TEXT_WIDTH))
-        self._fixed_width = (visual.width - visual.page_controls_width - 2 * NODE_HORIZONTAL_PADDING
+        self._fixed_width = (visual.width - visual.page_controls_width - visual.task_width - 2 * NODE_HORIZONTAL_PADDING
                              if "fixed_width" in node.style else None)
         self.sync_geometry(force=True)
 
@@ -570,7 +570,8 @@ class NodeEditor(QGraphicsTextItem):
             delta = height - max(metrics.height(), base.text.size().height())
             tags = [(value, rect.translated(0, delta)) for value, rect in base.tags]
             padding = NODE_HORIZONTAL_PADDING
-            node_width = max([size.width() + 2 * padding, *(rect.right() + padding for _, rect in tags)])
+            node_width = max([size.width() + 2 * padding + base.task_width,
+                              *(rect.right() + padding for _, rect in tags)])
             if base.image is not None:
                 node_width = max(node_width, base.image_rect.right() + padding)
             # 页面按钮区与最小高度使用正式测量的同一入口；取消或缩短草稿时

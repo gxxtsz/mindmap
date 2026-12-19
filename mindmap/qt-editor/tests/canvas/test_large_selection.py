@@ -6,7 +6,7 @@ from mindmap_qt_editor.canvas import MindMapWidget
 from mindmap_qt_editor.canvas.selection_decoration import _outline_paths, selection_bounds
 from PySide6.QtCore import QEvent, QPoint, QPointF, Qt
 from PySide6.QtGui import QMouseEvent
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QMenu
 
 
 def make_document(count, wide=False):
@@ -72,6 +72,21 @@ def test_select_all_keeps_virtualization_and_notifies_once(create_canvas, count,
     monkeypatch.setattr(type(canvas.document_view), "ordered_nodes", forbidden)
     canvas.select_all_nodes()
     assert canvas._ordered_selection is cached and notifications == [expected]
+
+
+def test_task_menu_includes_offscreen_selection_and_preserves_virtualization(create_canvas):
+    """批量任务命令按逻辑选区执行，不能漏掉屏外项，也不能把整张图都实例化。"""
+    canvas, keys = create_canvas()
+    canvas.select_nodes(keys[1:])
+    for label, expected in (("设为待办", False), ("全部勾选", True), ("全部取消勾选", False), ("移除待办", None)):
+        menu = QMenu(canvas)
+        canvas._add_task_menu_actions(menu)
+        next(action for action in menu.actions() if action.text() == label).trigger()
+        assert canvas.selection_count == len(keys) - 1
+        assert canvas._virtualized and len(canvas.node_items) < 200
+        document = canvas.engine.document
+        assert document.root.task_checked is None
+        assert all(document.nodes[key].task_checked is expected for key in keys[1:])
 
 
 def test_pan_zoom_and_pointer_never_read_full_selection(create_canvas, monkeypatch):

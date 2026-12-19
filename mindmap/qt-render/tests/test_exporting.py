@@ -100,6 +100,36 @@ def test_favorite_card_fill_and_border_present_in_graphic_exports(qapp, tmp_path
     assert pixels.pixelColor(31, middle).name() == "#a86308"
 
 
+@pytest.mark.parametrize("suffix", ["png", "svg", "pdf"])
+@pytest.mark.parametrize("dark", [False, True])
+def test_task_export_changes_only_the_checkbox_pixels(qapp, tmp_path, suffix, dark):
+    """回读实际文件，确认勾选前后只改变复选框像素，正文和布局保持原样。"""
+    engine = MindMapEngine()
+    engine.set_theme(Theme.dark() if dark else Theme())
+    engine.set_layout(LayoutConfig(algorithm_id="single"))
+    registry = LayoutRegistry()
+    registry.register(SingleNodeLayout())
+    images = []
+    factory = rendering.VisualFactory()
+    for command in ("add", "check"):
+        engine.set_node_tasks([engine.root_id], command)
+        document = engine.document
+        visual = factory.visual(document.root, document.theme, document, is_root=True)
+        assert visual.task_checked is (command == "check")
+        size = QSize(ceil(visual.width) + 60, ceil(visual.height) + 60)
+        path = tmp_path / f"任务-{command}.{suffix}"
+        export_document(document, path, layout_registry=registry)
+        images.append(_read_export_pixels(path, size))
+    area = visual.task_control_rect().translated(30, 30).toAlignedRect()
+    assert images[0].size() == images[1].size()
+    assert images[0].copy(area) != images[1].copy(area)
+    for image in images:
+        painter = QPainter(image)
+        painter.fillRect(area, QColor("white"))
+        painter.end()
+    assert images[0] == images[1]
+
+
 @pytest.mark.parametrize("dark", [False, True])
 def test_favorite_visual_preserves_geometry_and_styles_group_title_and_image(qapp, dark):
     """组标题与纯图片共用主题色，原卡片文字、尺寸和保存样式按需还原。"""

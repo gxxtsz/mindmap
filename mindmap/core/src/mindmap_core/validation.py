@@ -162,6 +162,8 @@ def validate_node(document, node_id, node, *, json_data=True):
         raise MindMapError("节点展开状态或方向无效")
     if not isinstance(node.favorite, bool):
         raise MindMapError("节点收藏状态必须为布尔值")
+    if node.task_checked is not None and not isinstance(node.task_checked, bool):
+        raise MindMapError("节点任务状态必须为布尔值")
     if node.text_format not in ("plain", "markdown"):
         raise MindMapError("文本格式必须是 plain 或 markdown")
     for values in (node.tags, node.icons):
@@ -248,7 +250,7 @@ def _validate_graph_members(document, node) -> dict[str, str]:
                 continue
             target = document.nodes.get(key)
             if (target is None or target.children or target.is_image_node or target.page_reference_root_id
-                    or target.attachment is not None
+                    or target.attachment is not None or target.task_checked is not None
                     or target.text != entry["title"]):
                 raise MindMapError("图节点的附页实体不存在或不一致")
     return members
@@ -326,7 +328,7 @@ def validate_changes(state, journal):
             continue
         validate_node(document, key, node)
         if key in state.graph_nodes and (node.children or node.is_image_node or node.page_reference_root_id
-                                         or node.attachment is not None
+                                         or node.attachment is not None or node.task_checked is not None
                                          or key in state.parents or key in state.root_pages):
             raise MindMapError("图节点的文档归属无效")
         old = journal.nodes[key]

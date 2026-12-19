@@ -80,8 +80,8 @@ class NodeItem(QGraphicsObject):
     def paint(self, painter, option, widget=None):
         """借用当前画笔绘制只读视觉，按宿主开关决定是否显示文本内置高亮。"""
         if self.opaque_image:
-            # 图中的图片节点整块参与叠放，透明像素显示画布底色。
-            painter.fillRect(self.visual.image_rect, self.scene().backgroundBrush())
+            # 图中的图片节点整块参与叠放，复选框留白和透明像素都显示画布底色。
+            painter.fillRect(QRectF(0, 0, self.visual.width, self.visual.height), self.scene().backgroundBrush())
         self.visual.paint(
             painter,
             self.node,

@@ -54,6 +54,20 @@ def test_favorite_log_names_graph_node_and_reflects_undo_direction():
     assert messages == ["收藏节点：「图内目标」", "撤销：取消收藏节点：「图内目标」", "重做：收藏节点：「图内目标」"]
 
 
+def test_task_log_names_only_changed_graph_nodes():
+    """图页混选时，日志不应将图入口和普通节点列为任务。"""
+    engine = MindMapEngine()
+    owner = engine.add_child(engine.root_id, "图页入口")
+    engine.set_node_graph(owner, NodeGraph((GraphNode("a", "构建", task_checked=False),
+                                            GraphNode("b", "说明"), GraphNode("c", "验收", task_checked=False))))
+    messages = []
+    engine.subscribe(lambda event: messages.append(describe_change(event)))
+    engine.set_node_tasks(["a", "b", "c"], "check", graph_owner_id=owner)
+    assert engine.undo() and engine.redo()
+    message = "修改节点待办：「构建」、「验收」"
+    assert messages == [message, "撤销：" + message, "重做：" + message]
+
+
 def create(window, path):
     assert window.new_document(path)
     return window.application.active_session

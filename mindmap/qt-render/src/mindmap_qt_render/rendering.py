@@ -53,6 +53,8 @@ PAGE_RIGHT_PADDING = 14.0
 # 保留 32×32 的入口命中区域，上下各留 2 个逻辑像素，适配更紧凑的节点。
 PAGE_MIN_HEIGHT = 36.0
 _FAVORITE_BORDER_WIDTH = 2.0
+_TASK_WIDTH = 24.0
+_IMAGE_TASK_WIDTH = 34.0
 
 
 def _relative_luminance(color: QColor) -> float:
@@ -252,9 +254,61 @@ class NodeVisual:
     page_icon_color: QColor | None = None
     # 记录最小高度居中前的内容高度，使编辑草稿增减行数时能准确恢复留白。
     content_height: float = 0.0
-    # 两个默认值兼容旧视觉构造接口，收藏纯图片在相同画幅内增加常驻窄框。
+    # 兼容旧视觉构造接口，收藏纯图片在相同画幅内增加常驻窄框。
     image_only: bool = False
     favorite: bool = False
+    task_checked: bool | None = None
+
+    @property
+    def task_width(self) -> float:
+        """返回左侧复选框及其间隔占用的逻辑宽度，供原地编辑和宽度拖动扣除。
+
+        普通节点为零。纯图片没有文字留白，须额外避开左侧的图片缩放手柄。
+        """
+        if self.task_checked is None:
+            return 0.0
+        return _IMAGE_TASK_WIDTH if self.image_only else _TASK_WIDTH
+
+    def task_control_rect(self) -> QRectF:
+        """返回节点局部坐标内的复选框命中区，画布按相同几何判断点击和悬停。
+
+        命中区域比实际图形四周各宽三个逻辑像素，普通节点返回空矩形。
+        """
+        if self.task_checked is None:
+            return QRectF()
+        return QRectF(3 if self.image_only else NODE_HORIZONTAL_PADDING - 3,
+                      (self.height - 22) / 2, 22, 22)
+
+    def paint_task(self, painter: QPainter, *, accent: str) -> None:
+        """在当前画布或导出设备上绘制两态复选框，尺寸随画布缩放。
+
+        纯图片使用页面强调色 accent，文字任务沿用卡片图标色。使用矢量路径避免
+        不同平台缺少字形。勾选不改写正文颜色或样式，返回前恢复画笔和填充状态。
+        """
+        if self.task_checked is None:
+            return
+        painter.save()
+        try:
+            rect = self.task_control_rect().adjusted(3, 3, -3, -3)
+            color = QColor(accent) if self.image_only else self.page_icon_color or self.text_color
+            if self.task_checked:
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.setBrush(color)
+            else:
+                painter.setPen(QPen(color, 1.5))
+                painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawRoundedRect(rect, 3, 3)
+            if self.task_checked:
+                ink = QColor("#18212f") if _relative_luminance(color) > 0.32 else QColor("white")
+                painter.setPen(QPen(ink, 2.0, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap,
+                                    Qt.PenJoinStyle.RoundJoin))
+                painter.setBrush(Qt.BrushStyle.NoBrush)
+                path = QPainterPath(rect.topLeft() + QPointF(3.5, 8))
+                path.lineTo(rect.topLeft() + QPointF(7, 11.5))
+                path.lineTo(rect.topLeft() + QPointF(13, 4.5))
+                painter.drawPath(path)
+        finally:
+            painter.restore()
 
     def paint_image(self, painter: QPainter, rect: QRectF | None = None) -> None:
         """共用正式绘制和尺寸预览，收藏的纯图片在目标矩形内保留等比图像和窄框。"""
@@ -293,11 +347,11 @@ class NodeVisual:
     def with_content_size(self, width: float, height: float) -> NodeVisual:
         """根据不含入口的内容尺寸生成新视觉，统一正式测量与原地编辑几何。
 
-        width、height 包含原有正文、图片、标签及其留白，但不含页面按钮。
+        width、height 包含原有正文、图片、标签、左侧复选框及其留白，但不含页面按钮。
         返回值额外加入按钮区，并在有入口时保证至少 36 个逻辑像素的高度；
         内容整体居中，原对象及共享的文字文档不被修改，偏移不会重复累加。
         """
-        total_height = max(height, PAGE_MIN_HEIGHT) if self.page_kinds else height
+        total_height = max(height, PAGE_MIN_HEIGHT) if self.page_kinds or self.task_width else height
         offset = (total_height - height) / 2 - self.content_offset
         return replace(
             self, width=width + self.page_controls_width, height=total_height, content_height=height,
@@ -317,12 +371,13 @@ class NodeVisual:
             return QRectF()
         index, count = self.page_kinds.index(kind), len(self.page_kinds)
         if self.image_only:
-            gap = min(PAGE_CONTROL_GAP, self.width / (2 * count))
-            side = min(PAGE_CONTROL_SIZE, (self.width - (count - 1) * gap) / count, self.height)
+            width, height = self.image_rect.width(), self.image_rect.height()
+            gap = min(PAGE_CONTROL_GAP, width / (2 * count))
+            side = min(PAGE_CONTROL_SIZE, (width - (count - 1) * gap) / count, height)
             strip = count * side + (count - 1) * gap
-            margin = max(0.0, min(4.0, min(self.width - strip, self.height - side) / 2))
-            x = self.width - strip - margin + index * (side + gap)
-            return QRectF(x, margin, side, side)
+            margin = max(0.0, min(4.0, min(width - strip, height - side) / 2))
+            x = self.image_rect.right() - strip - margin + index * (side + gap)
+            return QRectF(x, self.image_rect.top() + margin, side, side)
         strip = count * PAGE_CONTROL_SIZE + (count - 1) * PAGE_CONTROL_GAP
         x = self.width - PAGE_RIGHT_PADDING - strip
         x += index * (PAGE_CONTROL_SIZE + PAGE_CONTROL_GAP)
@@ -395,6 +450,7 @@ class NodeVisual:
             painter.setRenderHints(QPainter.RenderHint.Antialiasing | QPainter.RenderHint.TextAntialiasing)
             if self.image_only:
                 self.paint_image(painter)
+                self.paint_task(painter, accent=accent)
                 if selected:
                     painter.setPen(QPen(QColor(accent), 1.5))
                     painter.setBrush(Qt.BrushStyle.NoBrush)
@@ -415,6 +471,7 @@ class NodeVisual:
                 painter.setBrush(self.background)
                 painter.drawRoundedRect(self.card_rect(), NODE_CARD_RADIUS, NODE_CARD_RADIUS)
             self.paint_image(painter)
+            self.paint_task(painter, accent=accent)
             if not editing:
                 draw_text(painter, self.text, self.text_position, self.text_color)
             painter.setFont(self.tag_font)
@@ -427,8 +484,8 @@ class NodeVisual:
             if node.note:
                 painter.setPen(self.text_color)
                 painter.drawText(
-                    QRectF(12, self.height - self.content_offset - 22,
-                           self.width - self.page_controls_width - 30, 18),
+                    QRectF(12 + self.task_width, self.height - self.content_offset - 22,
+                           self.width - self.page_controls_width - self.task_width - 30, 18),
                     Qt.AlignmentFlag.AlignLeft,
                     "≡",
                 )
@@ -555,6 +612,7 @@ class VisualFactory:
                 node.image_width,
                 node.is_image_node,
                 node.favorite,
+                node.task_checked,
                 bool(node.children),
                 bool(node.note),
                 bool(node.hyperlink),
@@ -677,12 +735,24 @@ class VisualFactory:
             content_height=content_height,
             image_only=node.is_image_node,
             favorite=node.favorite,
+            task_checked=node.task_checked,
         )
+        # 先按原正文宽度排版，再平移一次；图片缩放继续使用真实图像矩形。
+        if visual.task_width:
+            dx = visual.task_width
+            width += dx
+            visual.width = width
+            visual.text_position += QPointF(dx, 0)
+            visual.image_rect.translate(dx, 0)
+            visual.tags = [(value, rect.translated(dx, 0)) for value, rect in tags]
+            if visual.image_only:
+                visual.height = max(28.0, content_height)
+                visual.image_rect.translate(0, visual.content_offset)
         # 普通底色使用强调色；根节点和自定义底色跟随正文色，避免蓝底蓝图标。
         visual.page_icon_color = (
             text_color if node.favorite or is_root or node.style.get("background") else QColor(theme.accent)
         )
-        if visual.page_kinds and not visual.image_only:
+        if (visual.page_kinds or visual.task_width) and not visual.image_only:
             visual = visual.with_content_size(width, content_height)
         if cache:
             self.cache[key] = visual

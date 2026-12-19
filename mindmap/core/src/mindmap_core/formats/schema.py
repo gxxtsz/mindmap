@@ -30,12 +30,14 @@ from mindmap_core.graph import (
     GRAPH_HYPERLINK_VERSION,
     GRAPH_IMAGE_VERSION,
     GRAPH_STACK_VERSION,
+    GRAPH_TASK_VERSION,
     LEGACY_GRAPH_GROUP_VERSION,
     NodeGraph,
 )
 from mindmap_core.node_pages import GRAPH_PAGE_TYPE
 
-SCHEMA_VERSION = 17
+SCHEMA_VERSION = 18
+_NODE_TASK_SCHEMA_VERSION = 18
 _GRAPH_HYPERLINK_SCHEMA_VERSION = 17
 _NODE_FAVORITE_SCHEMA_VERSION = 16
 _GRAPH_STACK_SCHEMA_VERSION = 15
@@ -60,6 +62,8 @@ def _node_record(node: Node) -> dict:
         record.pop("attachment")
     if not node.favorite:
         record.pop("favorite")
+    if node.task_checked is None:
+        record.pop("task_checked")
     if not node.extension_pages:
         record.pop("extension_pages")
     elif graph := record["extension_pages"].get(GRAPH_PAGE_TYPE):
@@ -76,7 +80,8 @@ def to_dict(document: MindMapDocument, *, embed_assets: bool = True) -> dict:
 
     节点树使用 root_id + nodes 的邻接表表达，避免深层嵌套超出 JSON 递归限制。
     默认内嵌资源；容器写入时由调用方关闭内嵌并将原始字节写入 assets/。
-    图节点链接需要版本 17，原有树节点链接沿用既有版本。节点收藏需要版本 16，
+    树节点或图节点任务需要版本 18。图节点链接需要版本 17，
+    原有树节点链接沿用既有版本。节点收藏需要版本 16，
     图节点叠放顺序需要版本 15，转接线来源需要版本 14。
     可连线的图分组需要版本 13，图图片节点需要版本 11，文件附件需要版本 10，
     图节点格式和固定宽度需要版本 9，图节点绑定需要版本 8，
@@ -99,6 +104,8 @@ def to_dict(document: MindMapDocument, *, embed_assets: bool = True) -> dict:
     nodes = []
     for node in document.nodes.values():
         record = _node_record(node)
+        if node.task_checked is not None:
+            version = max(version, _NODE_TASK_SCHEMA_VERSION)
         if node.favorite:
             version = max(version, _NODE_FAVORITE_SCHEMA_VERSION)
         if node.attachment is not None:
@@ -175,6 +182,11 @@ def _from_dict(data: dict, *, resources=None, copy_input=False,
                     raise MindMapError("节点附属数据需要版本 7 文档格式")
                 if version < _NODE_FAVORITE_SCHEMA_VERSION and name == "nodes" and "favorite" in record:
                     raise MindMapError("节点收藏需要文档版本 16")
+                if name == "nodes" and "task_checked" in record:
+                    if version < _NODE_TASK_SCHEMA_VERSION:
+                        raise MindMapError("节点任务需要文档版本 18")
+                    if not isinstance(record["task_checked"], bool):
+                        raise MindMapError("节点任务状态必须为布尔值")
                 if name == "nodes" and "attachment" in record:
                     if version < _ATTACHMENT_SCHEMA_VERSION:
                         raise MindMapError("节点附件需要版本 10 文档格式")
@@ -183,6 +195,8 @@ def _from_dict(data: dict, *, resources=None, copy_input=False,
                 if name == "nodes" and isinstance(entity.extension_pages, dict):
                     graph = entity.extension_pages.get(GRAPH_PAGE_TYPE)
                     if isinstance(graph, dict):
+                        if version < _NODE_TASK_SCHEMA_VERSION and graph.get("version") == GRAPH_TASK_VERSION:
+                            raise MindMapError("图节点任务需要文档版本 18")
                         if (version < _GRAPH_HYPERLINK_SCHEMA_VERSION
                                 and graph.get("version") == GRAPH_HYPERLINK_VERSION):
                             raise MindMapError("图节点链接需要文档版本 17")

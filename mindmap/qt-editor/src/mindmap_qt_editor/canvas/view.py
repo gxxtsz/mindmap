@@ -554,6 +554,11 @@ class MindMapView(QGraphicsView):
             if item is not None:
                 item.set_hovered(True)
 
+    def _task_hit(self, item, position) -> bool:
+        """将视口坐标转换到节点局部坐标，与画布和导出共用的复选框位置保持一致。"""
+        return (isinstance(item, NodeItem) and item.visual.task_checked is not None
+                and item.visual.task_control_rect().contains(item.mapFromScene(self.mapToScene(position))))
+
     def update_cursor(self, position=None):
         """按手势优先级更新视口光标，防止图元的悬停光标覆盖正在进行的平移。
 
@@ -565,7 +570,8 @@ class MindMapView(QGraphicsView):
         position = self._pointer_position
         inside = position is not None and self.viewport().rect().contains(position)
         hit = self.itemAt(position) if inside else None
-        on_control = isinstance(hit, PageControlItem)
+        on_task = self._task_hit(hit, position)
+        on_control = isinstance(hit, PageControlItem) or on_task
         resize_cursor = self.image_resize.cursor_at(position)
         if (self.text_resize.active or self._pan_button == Qt.MouseButton.NoButton
                 and self.press_node is None and not self.graph_edge_edit.owns_left_button
@@ -620,7 +626,9 @@ class MindMapView(QGraphicsView):
                 if item.can_activate() and item.contains_button(self.mapToScene(position)):
                     shape = Qt.CursorShape.PointingHandCursor
             elif isinstance(item, NodeItem) and self.owner.editable and self.owner.editor is None:
-                if (self.owner.current_page_kind in ("inspiration", "graph")
+                if on_task:
+                    shape = Qt.CursorShape.PointingHandCursor
+                elif (self.owner.current_page_kind in ("inspiration", "graph")
                         or item.node.id not in (self.owner.document_view.root_id, self.owner.focus_id)):
                     shape = Qt.CursorShape.OpenHandCursor
             elif self.owner.editable and self.graph_group_at(position) is not None:
@@ -699,6 +707,15 @@ class MindMapView(QGraphicsView):
                     event.accept()
                     return
         item = self.itemAt(position)
+        if event.button() == Qt.MouseButton.LeftButton and not event.modifiers() and self._task_hit(item, position):
+            # 在节点选择、拖动和前景手柄之前接管点击。沿用页按钮的释放处理，
+            # 避免多选在释放时收缩为单选，也不向只读画布发送修改命令。
+            if self.owner.editable:
+                key = item.node.id
+                self.owner.call(lambda: self.owner.toggle_node_task(key))
+            self._fold_pressed = True
+            event.accept()
+            return
         if isinstance(item, PageControlItem) and event.button() == Qt.MouseButton.LeftButton:
             if item.can_activate():
                 # 缩放后图标可能与前景手柄热区重合。命中入口时优先打开，回调只借用当前节点 ID。
@@ -949,8 +966,8 @@ class MindMapView(QGraphicsView):
             self.owner.call(self.owner.add_inspiration)
             event.accept()
             return
-        if self._fold_pressed or isinstance(self.itemAt(event.position().toPoint()),
-                                           (FoldControlItem, PageControlItem)):
+        item = self.itemAt(position)
+        if self._fold_pressed or isinstance(item, (FoldControlItem, PageControlItem)) or self._task_hit(item, position):
             self.mousePressEvent(event)
         else:
             super().mouseDoubleClickEvent(event)

@@ -33,6 +33,7 @@ from mindmap_core.layouts import (
 )
 from mindmap_core.models import graph_image_ids
 from mindmap_core.node_pages import GRAPH_PAGE_TYPE, parse_graph_page_id
+from mindmap_core.tasks import TaskCommand
 from mindmap_qt_render.exporting import export_document
 from mindmap_qt_render.rendering import VisualFactory, decode_image
 from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, QUrl, Signal
@@ -835,6 +836,61 @@ class MindMapWidget(
             raise MindMapError("要修改收藏的节点已失效")
         self.engine.set_node_favorite(key, not self._document.nodes[key].favorite,
                                       graph_owner_id=parse_graph_page_id(self.current_page_id))
+
+    def _task_target(self):
+        """菜单可能跨越事件循环，记录文档、页面和选区身份，避免误改同名图节点。"""
+        return self.engine.document_generation, self._view_key(), self._selection_revision
+
+    @document_interaction
+    def _apply_task_command(self, command: TaskCommand, keys: tuple[str, ...], target) -> None:
+        """将点击项或菜单打开时的完整选区作为一次任务操作提交给引擎。
+
+        在 GUI 线程先检查只读状态和输入法，再提交草稿并复核目标。图页传入
+        所属图及选中的局部标识，不按组成员、连线或附属页面展开选择。失效时
+        抛出 MindMapError，调用方通过画布的统一错误提示处理。
+        """
+        self._ensure_editable()
+        if self._disposed or target != self._task_target():
+            raise MindMapError("待办选区已改变，请重新操作")
+        self._prepare_page_navigation("请先完成输入法候选，再修改待办")
+        self._ensure_editable()
+        if (self._disposed or target != self._task_target()
+                or any(key not in self._document.nodes for key in keys)):
+            raise MindMapError("要修改的待办节点已失效")
+        self.engine.set_node_tasks(keys, command, graph_owner_id=parse_graph_page_id(self.current_page_id))
+
+    def toggle_node_task(self, node_id: str) -> None:
+        """在 GUI 线程切换当前页一个已有的复选框，不改变选区或对多选做批量操作。
+
+        node_id 为画布命中的节点标识，允许点击选区外的任务。普通节点、失效目标
+        和只读画布均拒绝修改。树形父子任务的联动由引擎在同一条历史中完成。
+        """
+        node = self._document.nodes.get(node_id)
+        if node is None or node.task_checked is None:
+            raise MindMapError("请选择已有待办的节点")
+        self._apply_task_command("uncheck" if node.task_checked else "check", (node_id,), self._task_target())
+
+    def _add_task_menu_actions(self, menu: QMenu) -> None:
+        """只在打开节点菜单时读取完整选区，包含屏外节点，排除图中的连线。
+
+        混选时同时提供添加、勾选和移除入口。即使选中的父任务全是空框，
+        其下仍可能有已完成的子任务，因此始终保留取消勾选命令。
+        """
+        if not self.editable or not self.selection_count:
+            return
+        keys = tuple(self.selected_node_ids())
+        target = self._task_target()
+        states = {self._document.nodes[key].task_checked for key in keys}
+        commands = []
+        if None in states:
+            commands.append(("设为待办", "add"))
+        if states - {None}:
+            commands.extend((("全部勾选", "check"), ("全部取消勾选", "uncheck"), ("移除待办", "remove")))
+        menu.addSeparator()
+        for label, command in commands:
+            action = menu.addAction(label)
+            action.triggered.connect(
+                lambda checked=False, cmd=command: self.call(lambda: self._apply_task_command(cmd, keys, target)))
 
     def _engine_changed(self, event):
         """引擎已提交而读模型尚未同步时，暂停路径查询，避免访问刚删除的旧选择。"""
@@ -1645,7 +1701,8 @@ class MindMapWidget(
                 member.setEnabled(self.editable and not self.is_editing)
                 point = self._group_menu_point
                 member.triggered.connect(lambda: self.call(lambda: self.add_graph_group_member(group_id, point)))
-            for title, keys in self._context_menu_groups(on_canvas or not self.selection_count, node_id=node_id):
+            groups = self._context_menu_groups(on_canvas or not self.selection_count, node_id=node_id)
+            for index, (title, keys) in enumerate(groups):
                 actions = [self._graph_delete_menu_action(menu) if key == "delete" and self.graph is not None
                            else self._actions[key] for key in keys if self._actions[key].isVisible()]
                 if not actions:
@@ -1656,6 +1713,8 @@ class MindMapWidget(
                     if menu.actions():
                         menu.addSeparator()
                     menu.addActions(actions)
+                if index == 0 and not on_canvas:
+                    self._add_task_menu_actions(menu)
             menu.exec(global_position)
         finally:
             self._group_menu_point = None

@@ -33,6 +33,7 @@ _OPERATION_NAMES = {
     "convert_submap_to_descendants": "子导图转为节点后代",
     "create_detail_page": "创建详情页", "remove_detail_page": "删除详情页",
     "set_submap_favorite": "修改子导图收藏", "set_node_favorite": "修改节点收藏",
+    "set_node_tasks": "修改节点待办",
     "set_page_reference": "设置页面引用",
     "set_extension_page": "更新扩展详情页", "remove_extension_page": "删除扩展详情页",
     "set_node_graph": "更新节点图", "remove_node_graph": "删除节点图", "paste_graph_fragment": "粘贴图节点",
@@ -169,6 +170,20 @@ def _describe_node_structure(event: ChangeEvent) -> list[str]:
     return descriptions
 
 
+def _graph_property_changes(start, end, field, default):
+    """按图内标识比较两端的属性，只报告实际变化的图节点，忽略保存图的入口节点。"""
+    before = start.extension_pages.get(GRAPH_PAGE_TYPE)
+    after = end.extension_pages.get(GRAPH_PAGE_TYPE)
+    if not before or not after:
+        return
+    previous = {node["id"]: node.get(field, default) for node in before["data"]["nodes"]}
+    for node in after["data"]["nodes"]:
+        key, value = node["id"], node.get(field, default)
+        if key in previous and previous[key] != value:
+            title = "图片节点" if "image_id" in node else _node_title(node["title"], key, limit=60)
+            yield value, title
+
+
 def _describe_node_favorite(pairs, *, forward: bool) -> tuple[str, str] | None:
     """从事务两端取得收藏动作和实际节点名称，按撤销方向使用对应的结果。
 
@@ -182,15 +197,8 @@ def _describe_node_favorite(pairs, *, forward: bool) -> tuple[str, str] | None:
         if start.favorite != end.favorite:
             title = "图片节点" if end.is_image_node else _node_title(end.text, end.id, limit=60)
             return ("收藏节点" if end.favorite else "取消收藏节点"), title
-        before = start.extension_pages.get(GRAPH_PAGE_TYPE)
-        after = end.extension_pages.get(GRAPH_PAGE_TYPE)
-        if before and after:
-            favorites = {node["id"]: node.get("favorite", False) for node in before["data"]["nodes"]}
-            for node in after["data"]["nodes"]:
-                key, favorite = node["id"], node.get("favorite", False)
-                if key in favorites and favorites[key] != favorite:
-                    title = "图片节点" if "image_id" in node else _node_title(node["title"], key, limit=60)
-                    return ("收藏节点" if favorite else "取消收藏节点"), title
+        for favorite, title in _graph_property_changes(start, end, "favorite", False):
+            return ("收藏节点" if favorite else "取消收藏节点"), title
     return None
 
 
@@ -215,6 +223,14 @@ def describe_change(event: ChangeEvent) -> str:
         descriptions.extend(text for text in movements if text)
     nodes = event.changes.collections.get("nodes", {}) if event.changes is not None else {}
     pairs = list(nodes.values())
+    if event.operation == "set_node_tasks" and len(pairs) == 1:
+        old, new = pairs[0]
+        if old and new and old.task_checked == new.task_checked:
+            # 图页整张图只登记一个入口实体，日志列出其中真正被操作的任务。
+            changes = _graph_property_changes(old, new, "task_checked", None)
+            titles = [title for _, title in changes]
+            if titles:
+                return prefix + label + "：" + "、".join(titles[:3]) + ("…" if len(titles) > 3 else "")
     if event.operation == "set_node_favorite":
         favorite = _describe_node_favorite(pairs, forward=event.forward)
         if favorite is not None:

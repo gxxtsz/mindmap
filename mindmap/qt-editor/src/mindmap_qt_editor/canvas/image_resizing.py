@@ -200,6 +200,14 @@ class ImageResizeController:
         if self.active:
             paint_image_shadow(painter, self._rect, self.view.scene().backgroundBrush().color())
             self._visual.paint_image(painter, self._rect)
+            if self._visual.task_checked is not None:
+                # 预览隐藏了原始图元。让复选框跟随预览图像的左边和垂直中心，
+                # 不将复选框宽度算进图片的缩放比例或保存宽度。
+                painter.save()
+                painter.translate(self._rect.left() - self._visual.image_rect.left(),
+                                  self._rect.center().y() - self._visual.height / 2)
+                self._visual.paint_task(painter, accent=self.view.owner._document.theme.accent)
+                painter.restore()
         painter.resetTransform()
         accent = QColor(self.view.owner._document.theme.accent)
         painter.setPen(QPen(accent, 1.5))

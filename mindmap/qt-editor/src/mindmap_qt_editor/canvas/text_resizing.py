@@ -91,7 +91,8 @@ class TextWidthResizeController:
         self._revision = owner.engine.revision
         self._press = QPoint(position)
         self._zoom = self.view.transform().m11()
-        self._base_width = item.visual.width - item.visual.page_controls_width - 2 * NODE_HORIZONTAL_PADDING
+        self._base_width = (item.visual.width - item.visual.page_controls_width
+                            - item.visual.task_width - 2 * NODE_HORIZONTAL_PADDING)
         self._opacity = item.opacity()
         self._moved = False
         self._candidate = None

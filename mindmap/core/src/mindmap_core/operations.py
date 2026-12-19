@@ -163,7 +163,7 @@ class DocumentEditor(InspirationEditorMixin):
 
         allowed = {item.name for item in fields(Node)} - {
             "id", "children", "submap_id", "detail_page_id", "page_reference_root_id", "extension_pages",
-            "attachment", "favorite",
+            "attachment", "favorite", "task_checked",
         }
         if patch.keys() - allowed:
             raise MindMapError("包含不可直接修改的节点字段")
@@ -326,7 +326,8 @@ class DocumentEditor(InspirationEditorMixin):
         空属性沿用入口即可；非默认且不同的属性保守保留，不尝试覆盖或拼接。
         图片尺寸仅在根实际引用图片时有意义，避免空图片宽度制造多余层级。
         """
-        if root.favorite or root.submap_id or root.detail_page_id or root.extension_pages:
+        if (root.task_checked is not None or root.favorite or root.submap_id
+                or root.detail_page_id or root.extension_pages):
             return True
         if root.image_id and (root.image_id != owner.image_id or root.image_width != owner.image_width):
             return True

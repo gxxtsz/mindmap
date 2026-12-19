@@ -6,7 +6,9 @@ from types import SimpleNamespace
 
 import pytest
 from mindmap_app.app import build_window
+from mindmap_core import GraphNode, NodeGraph
 from mindmap_core.formats import directory_version, load_directory, save_directory
+from mindmap_core.node_pages import graph_page_id
 from PySide6.QtCore import QBuffer, QCoreApplication, QEvent, QIODevice, QPointF, Qt, QTimer
 from PySide6.QtGui import QContextMenuEvent, QImage, QInputMethodEvent
 from PySide6.QtWidgets import QApplication, QMenu
@@ -54,6 +56,37 @@ def duplicate(window, source):
     assert result is not source
     QApplication.processEvents()
     return result
+
+
+def test_tasks_sync_across_tabs_and_autosave_tree_and_graph(windows, tmp_path, qtbot):
+    """同文件双标签只共享任务状态，树形联动和独立图任务都随自动保存落盘。"""
+    window = windows()
+    path = tmp_path / "任务清单"
+    first = new(window, path)
+    engine = first.engine
+    root = engine.root_id
+    child = engine.add_child(root, "测试任务")
+    engine.set_node_graph(child, NodeGraph((GraphNode("a", "验证结果"),)))
+    second = duplicate(window, first)
+    first.canvas.select_nodes([child])
+    engine.set_node_tasks([root, child], "add")
+    second.canvas.toggle_node_task(root)
+    assert first.canvas.selected_node_ids() == [child]
+    assert first.canvas.node_items[root].visual.task_checked
+    assert first.canvas.node_items[child].visual.task_checked
+    page = graph_page_id(child)
+    second.canvas.navigate_to(page)
+    engine.set_node_tasks(["a"], "add", graph_owner_id=child)
+    second.canvas.toggle_node_task("a")
+    assert first.canvas.current_page_id is None
+    first.canvas.navigate_to(page)
+    assert first.canvas.node_items["a"].visual.task_checked
+    second.canvas.toggle_node_task("a")
+    assert first.canvas.node_items["a"].visual.task_checked is False
+    qtbot.waitUntil(lambda: not second.files.is_dirty, timeout=5000)
+    document = load_directory(path)
+    assert document.root.task_checked and document.nodes[child].task_checked
+    assert document.page_view(page).nodes["a"].task_checked is False
 
 
 def assert_view(canvas, expected):

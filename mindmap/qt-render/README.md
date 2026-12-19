@@ -72,7 +72,8 @@ export_document(document, "导图.png", layout_registry=create_default_layout_re
 
 - 纯图片节点按 `image_width` 与资源像素比例测量，不受图文附件的文本宽度及限高影响，图片边界就是节点边界。
 
-- `NodeVisual.image_only` 默认为 False，兼容旧构造；为 True 时只绘制图片及可选的临时选中轮廓，透明度原样保留，不绘制正文、背景、边框和附加标记。
+- `NodeVisual.image_only` 默认为 False。为 True 时保留原图透明度，隐藏正文和卡片背景，支持收藏描边、待办复选框和临时选中轮廓。
+- `NodeVisual.task_checked` 为布尔值时在内容左侧绘制两态复选框。`task_width` 表示为复选框和间隔预留的宽度，`task_control_rect()` 返回节点局部坐标内的命中区域。普通节点的预留宽度为零，命中区域为空。画布、PNG、SVG 和 PDF 共用该矢量图形。
 
 - 尺寸手柄和拖动预览由画布视图前景提供，不写入本包缓存，不进入正式 PNG、SVG、PDF 导出。
 

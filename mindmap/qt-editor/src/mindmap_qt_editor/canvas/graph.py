@@ -315,7 +315,7 @@ class GraphCanvasMixin:
 
     @document_interaction
     def ungroup_graph_node(self) -> None:
-        """把成员提升到父层并还原连线，已收藏或有独立内容的标题转为普通节点。"""
+        """把成员提升到父层并还原连线，带待办、收藏或独立内容的标题保留为独立节点。"""
         self._ensure_editable()
         self._prepare_page_navigation()
         target = self._graph_target()
@@ -327,7 +327,8 @@ class GraphCanvasMixin:
         updated = graph.with_group_parents(dict.fromkeys(group.member_ids, graph.parent_groups().get(key)))
         updated = replace(updated, groups=tuple(entry for entry in updated.groups if entry.id != key))
         node = self._document.nodes[key]
-        keep_title = (node.favorite or node.attachment or node.hyperlink or node.detail_page_id or node.submap_id
+        keep_title = (node.task_checked is not None or node.favorite or node.attachment or node.hyperlink
+                      or node.detail_page_id or node.submap_id
                       or node.extension_pages
                       or any(key in (edge.source, edge.target) for edge in updated.original_edges()))
         if not keep_title:
@@ -853,6 +854,7 @@ class GraphCanvasMixin:
             return
         menu = QMenu(self)
         menu.addAction(self._graph_delete_menu_action(menu))
+        self._add_task_menu_actions(menu)
         try:
             menu.exec(global_position)
         finally:

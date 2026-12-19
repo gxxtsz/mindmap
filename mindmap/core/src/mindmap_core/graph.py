@@ -19,6 +19,7 @@ GRAPH_EDGE_ORIGIN_VERSION = 8
 GRAPH_STACK_VERSION = 9
 GRAPH_FAVORITE_VERSION = 10
 GRAPH_HYPERLINK_VERSION = 11
+GRAPH_TASK_VERSION = 12
 # 滚动条的原生范围为有符号整数，限制持久坐标以预留 400% 缩放和完整视口余量。
 _MAX_GRAPH_COORDINATE = 100_000_000
 
@@ -37,6 +38,8 @@ class GraphNode:
     收藏状态，与节点绑定的文档实体及附属页面分别保存，旧记录缺省为 False。
     hyperlink 保存图内节点自身的链接地址，空字符串表示没有链接。即使关联附页，
     地址也随当前图节点独立保存；核心只校验字段类型，读取数据不会打开链接。
+    task_checked 为 None 表示普通节点，为布尔值时表示独立的任务复选框状态。
+    分组标题和组内成员分别保存，连线、分组和附页绑定都不传播勾选状态。
     """
 
     id: str
@@ -49,6 +52,7 @@ class GraphNode:
     image_width: float | None = None
     favorite: bool = False
     hyperlink: str = ""
+    task_checked: bool | None = None
 
     def asset_ids(self):
         """遍历图节点直接引用的文档资源。"""
@@ -291,6 +295,10 @@ class NodeGraph:
                     raise MindMapError("图节点链接必须为字符串")
                 if node.hyperlink:
                     record["hyperlink"] = node.hyperlink
+                if node.task_checked is not None:
+                    if not isinstance(node.task_checked, bool):
+                        raise MindMapError("图节点任务状态必须为布尔值")
+                    record["task_checked"] = node.task_checked
                 nodes.append(record)
             data = {
                 "nodes": nodes,
@@ -323,12 +331,15 @@ class NodeGraph:
     def to_record(self) -> dict:
         """为原生图写入满足全部字段的最低版本，并返回独立记录。
 
-        节点链接需要版本十一，节点收藏需要版本十，叠放顺序需要版本九，转接线来源需要版本八。
+        任务需要版本十二，节点链接需要版本十一，节点收藏需要版本十，
+        叠放顺序需要版本九，转接线来源需要版本八。
         可连线的分组需要版本七，图片节点需要版本五，附件需要版本四，
         Markdown 或固定宽度需要版本三，附页绑定需要版本二。
         """
         data = self.to_data()
-        if any("hyperlink" in node for node in data["nodes"]):
+        if any("task_checked" in node for node in data["nodes"]):
+            version = GRAPH_TASK_VERSION
+        elif any("hyperlink" in node for node in data["nodes"]):
             version = GRAPH_HYPERLINK_VERSION
         elif any("favorite" in node for node in data["nodes"]):
             version = GRAPH_FAVORITE_VERSION
@@ -349,7 +360,7 @@ class NodeGraph:
         return {"version": version, "data": data}
 
     @classmethod
-    def from_data(cls, data: dict, *, version: int = GRAPH_HYPERLINK_VERSION) -> "NodeGraph":
+    def from_data(cls, data: dict, *, version: int = GRAPH_TASK_VERSION) -> "NodeGraph":
         """解码原生节点页，校验局部标识、端点、坐标及分组，失败时抛出中文错误。
 
         version 取自原生图封装。版本二增加可选的文档节点绑定，版本三增加可选的
@@ -357,12 +368,13 @@ class NodeGraph:
         版本六的分组在读取时升级为组节点，原有越层线的端点进入版本八的来源记录。
         版本十允许节点携带布尔收藏状态，缺省为 False。版本十一允许节点保存字符串
         链接，旧版本及缺少链接字段的节点均使用空字符串。
+        版本十二允许布尔型 task_checked，省略该字段才表示没有任务。
         缺省分组表为空。绑定在本图内唯一，存在性和全局所有权由完整文档校验。
         旧筛选字段只读取和校验。
         """
         from .validation import finite, positive_number, validate_fixed_width
 
-        if type(version) is not int or not 1 <= version <= GRAPH_HYPERLINK_VERSION:
+        if type(version) is not int or not 1 <= version <= GRAPH_TASK_VERSION:
             raise MindMapError("不支持的图数据版本")
         fields = {"nodes", "edges", "positions", "hidden_node_ids"}
         allowed_fields = fields | {"groups"} if version >= LEGACY_GRAPH_GROUP_VERSION else fields
@@ -392,6 +404,8 @@ class NodeGraph:
             allowed.add("favorite")
         if version >= GRAPH_HYPERLINK_VERSION:
             allowed.add("hyperlink")
+        if version >= GRAPH_TASK_VERSION:
+            allowed.add("task_checked")
         for record in data["nodes"]:
             if not isinstance(record, dict) or not required <= record.keys() <= allowed:
                 raise MindMapError("图节点必须包含标识和标题")
@@ -425,8 +439,11 @@ class NodeGraph:
             hyperlink = record.get("hyperlink", "")
             if not isinstance(hyperlink, str):
                 raise MindMapError("图节点链接必须为字符串")
+            if "task_checked" in record and not isinstance(record["task_checked"], bool):
+                raise MindMapError("图节点任务状态必须为布尔值")
             nodes.append(GraphNode(key, title, document_id, text_format, fixed_width, attachment,
-                                   image_id, image_width, favorite, hyperlink=hyperlink))
+                                   image_id, image_width, favorite, hyperlink=hyperlink,
+                                   task_checked=record.get("task_checked")))
         edges = {}
         for pair in data["edges"]:
             if (not isinstance(pair, list) or len(pair) != 2

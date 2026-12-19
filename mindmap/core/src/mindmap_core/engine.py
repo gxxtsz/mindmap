@@ -24,6 +24,7 @@ from .node_pages import (
     parse_graph_page_id,
 )
 from .operations import DocumentEditor
+from .tasks import TaskCommand, edit_tasks, refresh_task_parents
 from .transactions import DocumentState, TransactionManager
 
 
@@ -591,6 +592,7 @@ class MindMapEngine(NodePagesMixin):
         if removed:
             self._editor.prune_submap_favorites(removed)
         self._editor.prune_page_references(journal)
+        refresh_task_parents(journal)
         validate_changes(self._state, journal)
 
     def _commit(self, delta, label: str) -> None:
@@ -901,6 +903,33 @@ class MindMapEngine(NodePagesMixin):
                 raise MindMapError("图的所属节点标识无效")
             origin["page_id"] = graph_page_id(graph_owner_id)
         self._execute("set_node_favorite", self._editor.set_node_favorite, node_id=node_id, favorite=favorite,
+                      graph_owner_id=graph_owner_id, **origin)
+
+    def set_node_tasks(self, node_ids: Collection[str], command: TaskCommand, *,
+                       graph_owner_id: str | None = None) -> None:
+        """在引擎所属线程批量设置任务，整次操作及其联动只产生一条撤销记录。
+
+        node_ids 是同页选区。树页传入文档节点 ID，图页同时传图内局部 ID 和
+        graph_owner_id（所属图的入口 ID）。add 只将普通节点设为待办，remove
+        只移除所选任务的复选框。check 和 uncheck 统一勾选或取消勾选，跳过
+        普通节点。树形分支中连续的任务双向联动，图中分组和连线均不参与联动。
+        无效命令、空选区、过期目标或跨页选择抛出 MindMapError。返回 None，
+        没有实际变化时不增加历史。批量调用前复制选区，不保留调用方的容器。
+        """
+        if isinstance(node_ids, str) or not isinstance(node_ids, Collection) or not node_ids:
+            raise MindMapError("请选择需要修改的节点")
+        if any(not isinstance(key, str) or not key for key in node_ids):
+            raise MindMapError("节点标识无效")
+        origin = {}
+        if graph_owner_id is not None:
+            if not isinstance(graph_owner_id, str) or not graph_owner_id:
+                raise MindMapError("图的所属节点标识无效")
+            origin["page_id"] = graph_page_id(graph_owner_id)
+
+        def apply(node_ids, command, graph_owner_id, page_id=None):
+            edit_tasks(self._state, node_ids, command, graph_owner_id)
+
+        self._execute("set_node_tasks", apply, node_ids=tuple(dict.fromkeys(node_ids)), command=command,
                       graph_owner_id=graph_owner_id, **origin)
 
     def copy_fragment(self, node_ids) -> MindMapDocument:
