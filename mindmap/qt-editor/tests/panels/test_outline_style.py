@@ -141,6 +141,9 @@ def test_leaf_click_selects_node_and_selection_uses_soft_theme_fill(outline, qtb
     )
     assert image_color(image, marker_center(tree, index)) == QColor("#92959e" if dark else "#80848d")
     tree.clearSelection()
+    # 连续切换主题时上一窗口的指针可能正好停在目标像素，先移到相邻行，
+    # 保证高分屏离屏测试也向新视口发送实际的移入事件。
+    qtbot.mouseMove(tree.viewport(), tree.visualRect(tree.tree_model.index_for(group)).center())
     qtbot.mouseMove(tree.viewport(), rect.center())
     QApplication.processEvents()
     image = tree.viewport().grab().toImage()

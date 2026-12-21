@@ -342,6 +342,8 @@ def test_double_click_creates_and_opens_another_idea_with_undo_redo(canvas, qtbo
     point = canvas.view.mapFromScene(QPointF(-400, 250))
     assert canvas.view.itemAt(point) is None
     qtbot.mouseDClick(canvas.view.viewport(), Qt.MouseButton.LeftButton, pos=point)
+    # Qt 的双击模拟只发出第二次按下。补齐释放，避免后续侧键测试误判为同时按住左键。
+    qtbot.mouseRelease(canvas.view.viewport(), Qt.MouseButton.LeftButton, pos=point)
     fresh = canvas.current_inspiration_root_id
     assert fresh not in (a, b) and canvas.editor is not None
     assert e.revision == revision + 1 and set(canvas.node_items) == {fresh}
