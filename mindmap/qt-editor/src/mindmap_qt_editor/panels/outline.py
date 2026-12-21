@@ -5,11 +5,11 @@ from __future__ import annotations
 from copy import copy
 
 from PySide6.QtCore import QAbstractItemModel, QItemSelection, QItemSelectionModel, QModelIndex, Qt, Signal
-from PySide6.QtGui import QAction, QActionGroup
-from PySide6.QtWidgets import QAbstractItemView, QLabel, QMenu, QVBoxLayout
+from PySide6.QtGui import QAction
+from PySide6.QtWidgets import QAbstractItemView
 
 from mindmap_qt_editor.icons import toolbar_icon
-from mindmap_qt_editor.theme import UiColors, apply_ui_palette, menu_styles, outline_colors
+from mindmap_qt_editor.theme import UiColors, outline_colors
 
 from ._sidebar_tree import SidebarTreeView
 from .contracts import PanelHost
@@ -238,43 +238,18 @@ class OutlinePanel(SidebarTreeView):
         self._selection_snapshot = None
         self._selection_order = None
         self._ui_colors_override = ui_colors
-        self._display_depth = 2
         self._full_outline_state = None
-        # 菜单和标题栏共用动作；动作由面板持有，宿主只创建按钮，不接管生命周期。
-        self.depth_menu = QMenu(self)
-        self.depth_action = QAction("2层", self)
-        self.depth_action.setToolTip("显示层级数：2层")
-        self.depth_action.setMenu(self.depth_menu)
-        self._depth_group = QActionGroup(self)
-        self._depth_actions = {}
-        for depth in (None, *range(1, 10)):
-            action = self.depth_menu.addAction("显示所有层" if depth is None else f"显示{depth}层")
-            action.setCheckable(True)
-            action.setData(depth)
-            self._depth_group.addAction(action)
-            self._depth_actions[depth] = action
-            action.triggered.connect(lambda checked=False, value=depth: self.set_display_depth(value))
-        self._depth_actions[2].setChecked(True)
         self.favorites_action = QAction("全部大纲", self, checkable=True)
         self.favorites_action.triggered.connect(self.set_favorites_only)
         self.tree_model = OutlineModel(canvas.document_view, self)
         self.setModel(self.tree_model)
         self._page_key = self._current_page_key()
-        self.empty_label = QLabel("本页暂无收藏节点", self.viewport())
-        self.empty_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.empty_label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
-        empty_layout = QVBoxLayout(self.viewport())
-        empty_layout.addWidget(self.empty_label)
-        self.empty_label.hide()
+        self.setup_outline("本页暂无收藏节点", max_depth=9, default_depth=2)
         self._expanded_ids = set()
         self.expanded.connect(lambda index: self._expanded_ids.add(self.tree_model.node_id(index)))
         self.collapsed.connect(lambda index: self._expanded_ids.discard(self.tree_model.node_id(index)))
         self.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
-        self.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
-        self.setDragDropMode(QAbstractItemView.DragDropMode.NoDragDrop)
         self.setAccessibleName("导图大纲")
-        self.setMinimumWidth(180)
-        self.setHorizontalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
         self.selectionModel().selectionChanged.connect(self._selected)
         canvas.selection_changed.connect(self.sync_selection)
         canvas.document_changed.connect(self._document_changed)
@@ -333,8 +308,7 @@ class OutlinePanel(SidebarTreeView):
     def _sync_empty_state(self):
         """只在收藏投影为空时显示提示，并为键盘及辅助技术提供相同说明。"""
         empty = self.favorites_only and not self.tree_model.children_for(None)
-        self.empty_label.setVisible(empty)
-        self.setAccessibleDescription(self.empty_label.text() if empty else "")
+        self.set_outline_empty(empty)
 
     def _sync_favorites_action(self):
         """以填实或空心星标表示当前模式，中文提示说明点击后会进入的模式。"""
@@ -349,14 +323,6 @@ class OutlinePanel(SidebarTreeView):
             colors.muted, colors.text,
         ))
 
-    @property
-    def display_depth(self) -> int | None:
-        """最后应用的层级预设：根主题为第1层，None 表示所有层。
-
-        手动展开、收起不会改变此值；它是宿主应保存的偏好，而非当前展开状态的推断。
-        """
-        return self._display_depth
-
     def set_display_depth(self, depth: int | None) -> None:
         """应用1～9层或所有层；重复设置也重新应用，但只在偏好变化时发出信号。
 
@@ -364,13 +330,7 @@ class OutlinePanel(SidebarTreeView):
         收藏模式中的外部调用更新全部大纲的预设，在切回时应用。
         非法值抛出 ValueError，且保持原有状态。宿主自行通过信号持久化本机偏好。
         """
-        if depth is not None and (type(depth) is not int or not 1 <= depth <= 9):
-            raise ValueError("大纲显示层级必须为1～9的整数或 None")
-        changed = depth != self._display_depth
-        self._display_depth = depth
-        self.depth_action.setText("所有层" if depth is None else f"{depth}层")
-        self.depth_action.setToolTip(f"显示层级数：{self.depth_action.text()}")
-        self._depth_actions[depth].setChecked(True)
+        changed = self._select_depth(depth)
         if self.favorites_only:
             if self._full_outline_state is not None:
                 _, x, y = self._full_outline_state
@@ -563,10 +523,6 @@ class OutlinePanel(SidebarTreeView):
         self.set_theme(self.canvas.document_view.theme)
         self.sync_selection(self.canvas.selected_node_ids())
 
-    def close_popups(self) -> None:
-        """关闭本大纲拥有的层级菜单；可重复调用，不改变展开状态、选择或文档。"""
-        self.depth_menu.close()
-
     def set_ui_colors(self, colors: UiColors | None) -> None:
         """设置独立界面色板；None 恢复当前宿主文档主题，不修改模型或选择。
 
@@ -586,10 +542,4 @@ class OutlinePanel(SidebarTreeView):
         colors = outline_colors(self._ui_colors_override or theme)
         if not self.set_tree_colors(colors):
             return
-        # 标题入口只呈现低对比度线条图标，当前层级由悬停提示和菜单勾选表达。
-        # 图标随界面色板刷新，不读取导图主题之外的全局样式，明暗宿主保持一致。
-        self.depth_action.setIcon(toolbar_icon("outline_depth", colors.muted, colors.muted, colors.text))
         self._sync_favorites_action()
-        self.empty_label.setStyleSheet(f"color: {colors.muted};")
-        self.depth_menu.setStyleSheet(menu_styles(colors))
-        apply_ui_palette(self.depth_menu, colors)

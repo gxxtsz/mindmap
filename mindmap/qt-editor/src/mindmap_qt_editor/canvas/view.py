@@ -721,6 +721,7 @@ class MindMapView(QGraphicsView):
                 # 缩放后图标可能与前景手柄热区重合。命中入口时优先打开，回调只借用当前节点 ID。
                 key = item.node_item.node.id
                 enter = {"extension": self.owner.extension_page_requested.emit,
+                         "markdown": self.owner.markdown_page_requested.emit,
                          "graph": self.owner.open_node_graph,
                          "hyperlink": self.owner.open_hyperlink,
                          "attachment": self.owner.open_node_attachment,

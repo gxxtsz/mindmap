@@ -19,3 +19,7 @@ htmlcov/
 .artifacts/
 
 *.mindmap
+
+# Markdown 编辑器的依赖和本地构建产物
+node_modules/
+mindmap/qt-editor/src/mindmap_qt_editor/markdown/static/

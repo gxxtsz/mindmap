@@ -10,6 +10,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 
 from mindmap_core import BranchPath, Curve, MindMapDocument, MindMapError, Node, Theme
+from mindmap_core.markdown import MARKDOWN_PAGE_TYPE
 from mindmap_core.models import SVG_MEDIA_TYPE, Asset
 from mindmap_core.node_pages import GRAPH_PAGE_TYPE
 from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QPointF, QRectF, QSizeF, Qt
@@ -621,7 +622,8 @@ class VisualFactory:
                 bool(node.submap_id),
                 bool(reference),
                 GRAPH_PAGE_TYPE in node.extension_pages,
-                any(key != GRAPH_PAGE_TYPE for key in node.extension_pages),
+                MARKDOWN_PAGE_TYPE in node.extension_pages,
+                any(key not in (GRAPH_PAGE_TYPE, MARKDOWN_PAGE_TYPE) for key in node.extension_pages),
                 is_root,
                 repr(theme),
             )
@@ -713,7 +715,8 @@ class VisualFactory:
             page_targets = (
                 ("detail", detail_page_id), ("submap", node.submap_id), ("reference", reference),
                 ("graph", GRAPH_PAGE_TYPE in node.extension_pages),
-                ("extension", any(key != GRAPH_PAGE_TYPE for key in node.extension_pages)),
+                ("markdown", MARKDOWN_PAGE_TYPE in node.extension_pages),
+                ("extension", any(key not in (GRAPH_PAGE_TYPE, MARKDOWN_PAGE_TYPE) for key in node.extension_pages)),
                 *page_targets,
             )
         visual = NodeVisual(

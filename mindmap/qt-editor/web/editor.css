@@ -1,0 +1,184 @@
+@import '@milkdown/crepe/theme/common/style.css';
+@import '@milkdown/crepe/theme/nord.css';
+@import './toolbar.css';
+
+body { margin: 0; background: #fff; }
+html:has(body.dark) { color-scheme: dark; }
+body.dark { background: #1c1e22; }
+/* Qt WebEngine 默认沿用系统滚动条，应用独立切换主题时统一轨道和滑块颜色。 */
+@media (forced-colors: none) {
+  ::-webkit-scrollbar { width: 10px; height: 10px; }
+  ::-webkit-scrollbar-thumb {
+    background: #73849d66;
+    background-clip: padding-box;
+    border: 2px solid transparent;
+    border-radius: 6px;
+  }
+  ::-webkit-scrollbar-thumb:hover { background-color: #73849db3; }
+  ::-webkit-scrollbar-corner { background: transparent; }
+}
+.milkdown {
+  --bar-height: 40px;
+  --line: #dce3ed;
+  --tool-ink: #42536b;
+  --tool-active: #e9f1ff;
+  --crepe-color-background: #fff;
+  --crepe-color-on-background: #202b3b;
+  --crepe-color-surface: #f3f6fa;
+  --crepe-color-primary: #2465c9;
+  --crepe-color-inline-code: #205faa;
+  --crepe-color-hover: #edf1f6;
+  --crepe-color-selected: #cfe2ff;
+  --crepe-font-title: 'Segoe UI', 'Microsoft YaHei UI', sans-serif;
+  --crepe-font-default: 'Segoe UI', 'Microsoft YaHei UI', sans-serif;
+  --crepe-font-code: Consolas, 'Microsoft YaHei UI', monospace;
+}
+.dark .milkdown {
+  --line: #3a434f;
+  --tool-ink: #c7d2e3;
+  --tool-active: #263f61;
+  --crepe-color-background: #1c1e22;
+  --crepe-color-on-background: #e6e8ed;
+  --crepe-color-surface: #25282e;
+  --crepe-color-surface-low: #17191e;
+  --crepe-color-on-surface: #e1e2e8;
+  --crepe-color-on-surface-variant: #c3c6cf;
+  --crepe-color-outline: #8d9199;
+  --crepe-color-primary: #a1c9fd;
+  --crepe-color-secondary: #3c4858;
+  --crepe-color-on-secondary: #d7e3f8;
+  --crepe-color-inverse: #e1e2e8;
+  --crepe-color-on-inverse: #2e3135;
+  --crepe-color-inline-code: #93c4ff;
+  --crepe-color-error: #ffb4ab;
+  --crepe-color-hover: #373c43;
+  --crepe-color-selected: #3a4656;
+  --crepe-color-inline-area: #111418;
+}
+.milkdown .ProseMirror {
+  min-height: calc(100vh - var(--bar-height));
+  max-width: 1000px;
+  margin: 0 auto;
+  padding: 24px 80px 25vh;
+  overflow-wrap: anywhere;
+  /* 半列可见时约束拖放预览。裁剪边界放在正文外侧，保留表格两侧的行列按钮。 */
+  overflow-x: clip;
+}
+.milkdown .ProseMirror p { line-height: 1.75; }
+.milkdown .ProseMirror :is(h1,h2,h3,h4,h5,h6) {
+  font-weight: 600;
+  line-height: 1.4;
+  margin-top: 1em;
+  padding: 0 0 4px;
+}
+.milkdown .ProseMirror h1 { font-size: 1.75em; line-height: 1.25; }
+.milkdown .ProseMirror h2 { font-size: 1.25em; }
+.milkdown .ProseMirror h3 { font-size: 1.125em; }
+.milkdown .ProseMirror h4 { font-size: 1.0625em; }
+.milkdown .ProseMirror h5 { font-size: 1em; }
+.milkdown .ProseMirror h6 { font-size: 1em; color: var(--tool-ink); }
+/* 虚拟光标是正文的第一个子元素，首个标题紧跟在它后面。 */
+.milkdown .ProseMirror > :nth-child(1 of :not(.prosemirror-virtual-cursor)) { margin-top: 0; }
+.readonly .milkdown .ProseMirror { min-height: 100vh; }
+
+/* 与 Crepe 隐藏段落操作柄的断点一致，分屏时收回两侧的预留空间。 */
+@media (max-width: 720px) {
+  .milkdown .ProseMirror { padding: 18px clamp(14px, 5vw, 32px) 25vh; }
+}
+.milkdown .milkdown-block-handle .operation-item {
+  width: 28px;
+  height: 28px;
+}
+.milkdown .milkdown-block-handle .operation-item svg { width: 20px; height: 20px; }
+
+.milkdown .ProseMirror code {
+  max-width: 100%;
+  background: var(--crepe-color-surface);
+  padding-inline: 5px;
+}
+.milkdown .milkdown-code-block {
+  padding: 8px 14px 12px;
+  margin-block: 10px;
+  border-radius: 7px;
+}
+.milkdown .milkdown-code-block .cm-editor {
+  background: transparent;
+  font-size: 14px;
+}
+.milkdown .milkdown-code-block .cm-scroller {
+  font-family: var(--crepe-font-code);
+  line-height: 1.65;
+  overflow-x: auto;
+}
+.milkdown .milkdown-code-block .cm-gutters {
+  background: transparent;
+  color: var(--crepe-color-outline);
+  border: none;
+}
+.milkdown .milkdown-code-block .tools .language-button {
+  margin-bottom: 0;
+  padding-left: 4px;
+  background: transparent;
+  color: var(--tool-ink);
+  opacity: 1;
+}
+.milkdown .milkdown-code-block .tools { flex-wrap: wrap; }
+.milkdown .milkdown-code-block:focus-within .tools-button-group > button { opacity: 1; }
+
+/* 只让内容表横向滚动，行列拖柄和工具菜单仍由 Crepe 负责定位。 */
+.milkdown .milkdown-table-block {
+  position: relative;
+  margin-block: 8px;
+}
+.milkdown .milkdown-table-block .table-wrapper { overflow-x: auto; }
+/* Crepe 按整行实际宽度设置辅助线和行拖柄。横向滚动后仍让它们沿可见
+   表格的左缘定位，避免移出窗口或给整篇文档添加水平滚动条。 */
+.milkdown .milkdown-table-block [data-role="x-line-drag-handle"] {
+  left: 0;
+  max-width: 100%;
+}
+.milkdown .milkdown-table-block [data-role="row-drag-handle"] { left: -16px !important; }
+.milkdown .milkdown-table-block .drag-preview { max-width: 100%; overflow: hidden; }
+.milkdown .milkdown-table-block .cell-handle .button-group button {
+  margin: 1px;
+  padding: 3px;
+}
+.milkdown .milkdown-table-block .cell-handle .button-group button svg {
+  width: 18px;
+  height: 18px;
+}
+.milkdown .milkdown-table-block .cell-handle .button-group { top: -34px; }
+.milkdown .milkdown-table-block .cell-handle .button-group.below {
+  top: calc(100% + 8px);
+}
+.milkdown .milkdown-table-block .cell-handle .button-group.below::after {
+  top: -8px;
+}
+.milkdown .milkdown-table-block table.children {
+  table-layout: auto;
+  border-collapse: separate;
+  border-spacing: 0;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  font-size: 15px;
+}
+.milkdown .milkdown-table-block .children :is(th,td) {
+  min-width: 6em;
+  padding: 6px 12px;
+  border: 0;
+}
+.milkdown .milkdown-table-block .children :is(th,td) + :is(th,td) {
+  border-left: 1px solid var(--line);
+}
+.milkdown .milkdown-table-block .children tr + tr > :is(th,td) {
+  border-top: 1px solid var(--line);
+}
+.milkdown .milkdown-table-block .children th {
+  background: var(--crepe-color-surface);
+  font-weight: 600;
+}
+.milkdown .milkdown-table-block .children p { padding: 0; line-height: 1.6; }
+.milkdown .milkdown-table-block .children code { background: transparent; padding: 0; }
+@media (max-width: 540px) {
+  .milkdown .milkdown-table-block .children :is(th,td) { padding-inline: 8px; min-width: 5em; }
+}

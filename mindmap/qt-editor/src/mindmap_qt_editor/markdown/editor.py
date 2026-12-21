@@ -1,0 +1,309 @@
+"""离线 Crepe 编辑器及其与单个节点之间的 Qt 通道。"""
+
+from __future__ import annotations
+
+import base64
+import json
+from pathlib import Path
+
+from mindmap_core import Asset, MindMapError
+from mindmap_qt_render.rendering import decode_image
+from PySide6.QtCore import QEventLoop, QObject, Qt, QTimer, QUrl, Signal, Slot
+from PySide6.QtWebChannel import QWebChannel
+from PySide6.QtWebEngineCore import QWebEnginePage, QWebEngineSettings
+from PySide6.QtWebEngineWidgets import QWebEngineView
+from PySide6.QtWidgets import QLabel, QVBoxLayout
+
+from ..node_pages import NodePageContext, NodePageWidget
+from .outline import MarkdownOutline
+
+_INDEX = Path(__file__).parent / "static" / "index.html"
+
+
+class _LocalPage(QWebEnginePage):
+    """宿主只加载随应用分发的入口，防止点击链接或拖入文件后把通道交给其他页面。"""
+
+    def acceptNavigationRequest(self, url, kind, is_main_frame):
+        return is_main_frame and url == QUrl.fromLocalFile(str(_INDEX))
+
+    def createWindow(self, kind):
+        return None
+
+
+class _Bridge(QObject):
+    """网页可见的最小接口。只注册这个对象，避免向网页公开整个 QWidget 或导图。
+
+    版本号标记宿主下发的整篇正文，序号只在该版本内递增。后台页允许读取本页
+    资源及上报滚动位置，但所有写入都需要当前标签持有编辑权。
+    """
+
+    documentText = Signal(int, str, int, bool, bool)
+    editMode = Signal(bool)
+    theme = Signal(bool)
+    jump = Signal(int)
+
+    def __init__(self, page):
+        super().__init__(page)
+        self.page = page
+
+    @Slot()
+    def ready(self):
+        """网页完成插件装配并连接信号后才下发正文，避免初始化空稿覆盖已有数据。"""
+        page = self.page
+        if not page.closed:
+            page.ready = True
+            page.message.hide()
+            page.send_document()
+
+    @Slot(str)
+    def failed(self, message):
+        """编辑器加载失败时保留原始数据，显示错误并阻止无效回写。"""
+        self.page.fail("无法加载 Markdown 文档，请返回后重试。" + message)
+
+    @Slot(int, str)
+    def headings(self, epoch, encoded):
+        """接收顺序排列的标题层级与纯文本，不将正文作为富文本送入原生大纲。"""
+        if self.page.accepts(epoch):
+            self.page.outline.set_headings(json.loads(encoded))
+
+    @Slot(int, int, int)
+    def position(self, epoch, scroll, active):
+        """同步本标签的滚动位置和可见章节，滚动不会产生导图编辑记录。"""
+        if self.page.accepts(epoch):
+            self.page.outline.highlight(active)
+            if self.page.scroll != scroll:
+                self.page.scroll = scroll
+                self.page.context.state_changed()
+
+    @Slot(bool, bool)
+    def busy(self, composing, uploading):
+        """输入法候选、图片解码完成前，不允许切页或把未完成的正文标记为已保存。"""
+        self.page.is_composing = composing
+        self.page.uploading = uploading
+        if not self.page.closed:
+            self.page.pending_changed.emit()
+
+    @Slot(int, int)
+    def dirty(self, epoch, sequence):
+        """只标记尚未序列化的修改，实际写入由防抖提交或显式取稿完成。"""
+        page = self.page
+        if page.accepts(epoch) and page.editable and sequence > page.sequence:
+            page.set_pending(True)
+
+    @Slot(str)
+    def commit(self, payload):
+        """接收停笔后的完整 Markdown 和引用清单，与手动取稿共用防重入校验。"""
+        if self.page.editable and not self.page.closed:
+            self.page.commit(payload)
+
+    @Slot()
+    def requestSave(self):
+        """退出通道回调后再请求宿主保存，避免在网页发起调用时同步等待同一网页。"""
+        QTimer.singleShot(0, self.page.context.markdown.save)
+
+    @Slot(str, result=str)
+    def addImage(self, encoded):
+        """校验本地图片并暂存，返回内容标识。只有文档提交引用后才写入导图资源表。"""
+        page = self.page
+        if page.closed or not page.editable:
+            return ""
+        try:
+            data = base64.b64decode(encoded, validate=True)
+            _, media_type = decode_image(data)
+            asset = Asset.from_bytes(data, media_type)
+            page.images[asset.id] = asset
+            return asset.id
+        except (MindMapError, ValueError) as error:
+            page.context.report(f"插入图片失败，{error}")
+            return ""
+
+    @Slot(str, result=str)
+    def getImage(self, key):
+        """只返回本页图片的显示数据，拒绝访问文件路径和其他节点的资源。"""
+        page = self.page
+        if page.closed:
+            return ""
+        try:
+            asset = page.images.get(key) or page.context.markdown.image(key)
+            # 持有不可变字节的引用，文中删除图片后 Crepe 的局部撤销仍可恢复。
+            page.images[key] = asset
+            return f"data:{asset.media_type};base64," + base64.b64encode(asset.data).decode("ascii")
+        except (MindMapError, KeyError):
+            page.context.report("文档中的图片资源不存在或无法读取")
+            return ""
+
+
+class MarkdownPage(NodePageWidget):
+    """每个标签独立的网页、视口及大纲。业务内容经宿主事务同步给其他标签。"""
+
+    def __init__(self, context: NodePageContext, parent):
+        if not _INDEX.is_file():
+            raise MindMapError("缺少编辑器资源，请在 mindmap/qt-editor/web 中执行 npm ci 和 npm run build")
+        super().__init__(parent)
+        self.context = context
+        self.ready = self.closed = self.editable = self.uploading = False
+        self._writing = self._flushing = self._dark = False
+        self.epoch = self.sequence = self.scroll = 0
+        self.images: dict[str, Asset] = {}
+        self._data = None
+        self.outline = MarkdownOutline(self)
+        self.outline.hide()
+        self.outline.state_changed.connect(context.state_changed)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        self.message = QLabel("正在打开 Markdown 文档…", self)
+        self.message.setTextFormat(Qt.TextFormat.PlainText)
+        self.message.setWordWrap(True)
+        layout.addWidget(self.message)
+        self.web = QWebEngineView(self)
+        self.web.setPage(_LocalPage(self.web))
+        self.web.setContextMenuPolicy(Qt.ContextMenuPolicy.NoContextMenu)
+        layout.addWidget(self.web, 1)
+        self.setFocusProxy(self.web)
+        page = self.web.page()
+        page.settings().setAttribute(QWebEngineSettings.WebAttribute.LocalContentCanAccessRemoteUrls, False)
+        self.bridge = _Bridge(self)
+        self.outline.jump.connect(self.bridge.jump.emit)
+        self.channel = QWebChannel(page)
+        self.channel.registerObject("host", self.bridge)
+        page.setWebChannel(self.channel)
+        self.web.loadFinished.connect(self._loaded)
+        self.web.renderProcessTerminated.connect(self._terminated)
+        self.web.load(QUrl.fromLocalFile(str(_INDEX)))
+
+    def _loaded(self, ok):
+        if not ok and not self.closed:
+            self.fail("加载本地 Markdown 编辑器失败，请检查安装文件")
+
+    def _terminated(self, *_):
+        if not self.closed:
+            self.fail("编辑器进程已停止，无法读取尚未提交的修改")
+
+    def fail(self, message):
+        """保留上次成功提交的文档及待保存状态，向用户说明编辑器故障。"""
+        self.ready = False
+        self.message.setText(message)
+        self.message.show()
+        self.context.report(message)
+
+    def accepts(self, epoch):
+        """检查网页回调是否仍属于本次载入，避免撤销或外部同步后迟到的旧回调。"""
+        return not self.closed and self.ready and epoch == self.epoch
+
+    def set_pending(self, value):
+        """只在草稿状态变化时通知常驻状态栏，避免每次按键刷新整个宿主。"""
+        if self.pending != value:
+            self.pending = value
+            self.pending_changed.emit()
+
+    def set_data(self, data):
+        """外部更新替换正文并保持阅读位置。本页提交的同步回显不重置光标或历史。"""
+        if self._data == data:
+            return
+        self._data = data
+        if not self._writing and self.ready:
+            self.send_document()
+
+    def send_document(self):
+        """开始新版本，连同该标签的阅读位置、主题和最终编辑权限一并下发。"""
+        self.epoch += 1
+        self.sequence = 0
+        self.set_pending(False)
+        self.bridge.documentText.emit(self.epoch, self._data["source"], self.scroll, self.editable, self._dark)
+
+    def set_editable(self, editable):
+        """只在编辑权变化时通知网页。即使页面正在初始化，首次载入也使用最新权限。"""
+        if editable != self.editable:
+            self.editable = editable
+            if self.ready:
+                self.bridge.editMode.emit(editable)
+
+    def apply_theme(self):
+        """与宿主编辑区同步明暗主题，不重新装载文档。"""
+        self._dark = self.context.theme_color("editor-bg").lightness() < 128
+        if self.ready:
+            self.bridge.theme.emit(self._dark)
+
+    def commit(self, payload) -> bool:
+        """将同一次编辑产生的源码和图片写为一笔历史。失败时保留草稿及暂存图片供重试。"""
+        try:
+            draft = json.loads(payload)
+            if draft.get("busy") or self.is_composing or self.uploading:
+                self.context.report("请先完成输入或等待图片插入")
+                return False
+            if not self.accepts(draft["epoch"]) or not self.editable:
+                return False
+            if draft["sequence"] < self.sequence:
+                return True
+            self.scroll = draft["scroll"]
+            if draft["sequence"] == self.sequence:
+                return True
+            data = {"source": draft["source"], "images": draft["images"]}
+            previous_images = set(self._data["images"])
+            new = [self.images[key] for key in data["images"] if key not in previous_images]
+            if data != self._data:
+                self._writing = True
+                try:
+                    self.context.markdown.commit(data, new)
+                    self._data = data
+                finally:
+                    self._writing = False
+            self.sequence = draft["sequence"]
+            self.set_pending(False)
+            return True
+        except (TypeError, ValueError, MindMapError, KeyError) as error:
+            self.set_pending(True)
+            self.context.report(f"Markdown 文档提交失败，{error}")
+            return False
+
+    def flush_input(self) -> bool:
+        """在保存、关页和转交编辑权前取回最新事务，包括尚未来得及发送 dirty 的按键。
+
+        网页在独立进程运行。只等待一次读取且排除新的用户操作，超时或仍在组合输入
+        时返回失败，禁止将空值误当成空文档。迟到回调不会自行写入导图。
+        """
+        if self.closed or not self.editable or not self.ready:
+            return not self.pending
+        if self._flushing or self._writing:
+            return False
+        self._flushing = True
+        try:
+            result = []
+            loop = QEventLoop()
+            timer = QTimer()
+            timer.setSingleShot(True)
+            timer.timeout.connect(loop.quit)
+
+            def receive(payload):
+                result.append(payload)
+                loop.quit()
+
+            self.web.page().runJavaScript("window.mindmap.snapshot()", receive)
+            timer.start(3000)
+            if not result:
+                loop.exec(QEventLoop.ProcessEventsFlag.ExcludeUserInputEvents)
+            timer.stop()
+            if not result or not result[0]:
+                self.context.report("暂时无法读取 Markdown 草稿，已保留当前页面，请稍后重试")
+                return False
+            return self.commit(result[0])
+        finally:
+            self._flushing = False
+
+    def capture_state(self):
+        """保存本标签的阅读位置、大纲显示层级与手动展开状态，正文和图片仍由导图管理。"""
+        return {"scroll": self.scroll, **self.outline.capture_state()}
+
+    def restore_state(self, state):
+        """兼容没有视口信息的旧会话，首次渲染后由网页自动限制滚动范围。"""
+        if isinstance(state.get("scroll"), int):
+            self.scroll = max(0, min(2**31 - 1, state["scroll"]))
+        self.outline.restore_state(state)
+
+    def dispose(self):
+        """切断通道并撤销大纲在宿主侧栏中的挂接，忽略销毁期间的剩余回调。"""
+        self.closed = True
+        self.outline.close_popups()
+        self.web.page().setWebChannel(None)
+        self.images.clear()
+        self.outline.deleteLater()

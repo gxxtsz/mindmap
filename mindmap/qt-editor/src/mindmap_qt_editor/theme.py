@@ -78,7 +78,7 @@ def ui_colors(theme: Theme | UiColors) -> UiColors:
     )
 
 
-def sidebar_surface(theme: Theme) -> str:
+def sidebar_surface(theme: Theme | UiColors) -> str:
     """返回所有侧栏共用的底色，停靠外壳、滚动区和内容页必须共同引用。
 
     明暗判断沿用界面色板，兼容改名及自定义主题。仅派生侧栏背景，不修改通用
@@ -90,7 +90,7 @@ def sidebar_surface(theme: Theme) -> str:
     return base.surface if QColor(base.surface).lightnessF() < 0.5 else "#f5f6f8"
 
 
-def outline_colors(theme: Theme) -> UiColors:
+def outline_colors(theme: Theme | UiColors) -> UiColors:
     """返回大纲整张卡片共用的色板，供停靠外壳和树视口同步使用。
 
     浅色使用接近默认画布的浅灰，深色沿用工作区面板底色；原生视口的 Base

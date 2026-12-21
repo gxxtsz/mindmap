@@ -14,6 +14,7 @@ from .branch_styles import BranchStyle
 from .config import LayoutConfig
 from .errors import MindMapError
 from .graph import GRAPH_ATTACHMENT_VERSION, GRAPH_IMAGE_VERSION, NodeGraph
+from .markdown import markdown_images
 from .node_pages import GRAPH_PAGE_TYPE, graph_members, parse_graph_page_id
 
 _ATOMIC_TYPES = frozenset((str, int, float, bool, bytes, type(None)))
@@ -180,6 +181,7 @@ class Node:
 
 def node_asset_ids(node: Node):
     """遍历已校验节点和它直接挂载的图引用的资源。"""
+    yield from markdown_images(node)
     if node.image_id is not None:
         yield node.image_id
     if node.attachment is not None:

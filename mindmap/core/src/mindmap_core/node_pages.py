@@ -1,5 +1,7 @@
 """节点专用详情页的通用数据边界；不导入 Qt、宿主或任何具体扩展。"""
 
+from __future__ import annotations
+
 import json
 import re
 from collections.abc import Iterable
@@ -10,9 +12,10 @@ from urllib.parse import quote, unquote
 
 from .errors import MindMapError
 from .graph import NodeGraph
+from .markdown import MARKDOWN_PAGE_TYPE, MARKDOWN_VERSION, markdown_images, validate_markdown
 
 if TYPE_CHECKING:
-    from .models import MindMapDocument
+    from .models import Asset, MindMapDocument
 
 GRAPH_PAGE_TYPE = "graph"
 
@@ -80,6 +83,8 @@ def validate_extension_pages(pages: object, *, json_data: bool = True) -> None:
             raise MindMapError("扩展页面数据必须为对象")
         if type_id == GRAPH_PAGE_TYPE:
             NodeGraph.from_data(record["data"], version=record["version"])
+        elif type_id == MARKDOWN_PAGE_TYPE:
+            validate_markdown(record["data"], record["version"])
     if json_data and pages:
         try:
             # 编码先检测循环和不支持的值，再迭代检查键，避免递归循环或隐式键转换。
@@ -275,6 +280,37 @@ class NodePagesMixin:
                              page_id=graph_page_id(owner_id) if isinstance(owner_id, str) and owner_id else None,
                              include_pages=include_pages)
 
+    def markdown_image(self, node_id: str, asset_id: str) -> Asset:
+        """只读取指定节点笔记已引用的不可变图片，拒绝访问其他节点、任意附件或文件路径。"""
+        if asset_id not in markdown_images(self._editor.node(node_id)):
+            raise MindMapError("此图片不属于当前 Markdown 文档")
+        return self._state.document.assets[asset_id]
+
+    def set_markdown_document(self, node_id: str, data: dict, images: Iterable[Asset] = ()) -> None:
+        """一次事务提交源文、引用清单和新增图片，成功只产生一条可撤销历史。
+
+        data 包含 source 和 images。新增资源必须由本次正文实际引用，已有图片无需重传。
+        写入时校验资源标识及类型，普通节点图片和附件保持不变。具体文件格式的
+        容量限制由调用方在 preview_operation 中检查，核心不依赖保存格式。
+        """
+        from .models import Asset
+
+        def action(node_id, data, images):
+            node = self._editor.node(node_id)
+            current = node.extension_pages.get(MARKDOWN_PAGE_TYPE)
+            if current and current["version"] != MARKDOWN_VERSION:
+                raise MindMapError("无法覆盖其他版本的 Markdown 文档")
+            self._write_node_page(node_id, MARKDOWN_PAGE_TYPE, {"version": MARKDOWN_VERSION, "data": data})
+            ids = set(markdown_images(self._editor.node(node_id)))
+            for image in images:
+                if not isinstance(image, Asset) or not image.is_image or image.id not in ids:
+                    raise MindMapError("Markdown 图片与正文不匹配")
+                self._editor._store_asset(image)
+            if ids.difference(self._state.document.assets):
+                raise MindMapError("Markdown 图片资源缺失")
+
+        self._execute("set_markdown_document", action, node_id=node_id, data=data, images=tuple(images))
+
     def set_extension_page(self, node_id: str, type_id: str, data: dict, *, version: int = 1) -> None:
         """创建或替换节点上的一页；成功产生一条历史，失败完全回滚。
 
@@ -305,6 +341,8 @@ class NodePagesMixin:
         node = self._editor.node(node_id)
         if node.is_image_node:
             raise MindMapError("纯图片节点不能拥有节点页")
+        if type_id == MARKDOWN_PAGE_TYPE and node_id in self._state.graph_nodes:
+            raise MindMapError("仅树形导图文字节点可以添加 Markdown 文档")
         if node.extension_pages.get(type_id) != record:
             self._editor.edit(node_id).extension_pages[type_id] = deepcopy(record)
 

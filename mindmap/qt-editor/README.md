@@ -22,7 +22,17 @@
 
 ## 安装与构建
 
-在仓库根目录执行 `uv build --package mindmap-qt-editor` 构建本包的源码发行包和 wheel。本包运行时依赖 `mindmap-core`、`mindmap-qt-render` 和 PySide6，从本地 wheel 安装时需让安装器能找到这些依赖。
+首次构建和前端更新后，在仓库根目录执行以下命令。运行时依赖 `mindmap-core`、`mindmap-qt-render` 和 PySide6，从本地 wheel 安装时需让安装器能找到这些依赖。
+
+```powershell
+npm --prefix mindmap/qt-editor/web ci
+npm --prefix mindmap/qt-editor/web run build
+uv build --package mindmap-qt-editor
+```
+
+前端使用 `@milkdown/crepe` 和 `@milkdown/kit`，依赖由 `web/package-lock.json` 锁定。构建产物置于 `src/mindmap_qt_editor/markdown/static/`，随安装包分发。编辑器首次打开时加载 Qt WebEngine，通过 Qt WebChannel 接收正文、上传图片和同步标题树。内置网页只能访问当前文档的图片资源。
+
+宿主将 `markdown_provider()` 注册到窗口级 `NodePageRegistry`，通过 `NodePageHost.document_outline` 取得当前文档的原生标题树。切页、切换编辑权、保存或关闭前调用 `flush_input()`。返回 `False` 时应保留当前页面及草稿。分屏切换时先提交原标签，再通过 `set_active_tab()` 移交编辑权。
 
 ## 嵌入画布
 
@@ -187,6 +197,8 @@ finally:
 
 - 路径栏按页面层级显示页根，省略普通祖先节点。图页在所属页面路径后显示「所属节点名 · 图」。选择只影响数量提示。
 
+- Markdown 文档通过 `navigation_page_entries(node_id)` 沿用画布的页面链。末项使用文档图标和所属节点原名，在路径栏及窄窗口菜单中都不触发跳转。所属节点是页根时不重复显示，同名页面按标识保留。点击上级页面可跳转，左侧 ↑ 提交草稿并返回原导图。`PathNavigation.full_path` 仍保留全部祖先及「节点名 › Markdown 文档」，供悬停提示、复制与辅助功能使用。右键菜单中的「转到上级节点」可定位省略的普通祖先。
+
 - 页面项及「…」菜单在文字左侧显示页面类型图标。长标题省略时预留图标宽度。
 
 - 同名页面按标识区分，点击祖先项定位对应页根。图页的返回按钮定位所属节点，点击当前图页项会将整图居中，保留倍率和选择。悬停提示和复制功能均使用完整页面路径。
@@ -266,6 +278,18 @@ finally:
 - 画布右键菜单按当前选区提供「设为待办」「全部勾选」「全部取消勾选」「移除待办」。菜单持有打开时的完整节点选区，包含屏外节点，忽略连线。切换文档、页面或选区后，旧菜单拒绝提交。
 - 在 GUI 线程调用 `toggle_node_task(node_id)` 可单独切换一个现有的复选框。该方法保留当前多选，树形联动由引擎处理。输入法候选尚未结束、目标失效或只读时抛出 `MindMapError`，画布通过 `call()` 报告。
 - 复选框命中区取自 `NodeVisual.task_control_rect()`。勾选时正文宽度保持不变，图片缩放按实际图像矩形计算。只读画布保留复选框外观，禁用单击修改并隐藏任务命令。
+
+### 大纲显示层级
+
+- 标题栏使用当前大纲的 `depth_action` 和 `depth_menu`。导图可显示 1～9 层或所有层，Markdown 文档可显示 1～6 层或所有层。两者使用相同的按钮、菜单和树行样式。
+- `set_display_depth(depth)` 按树的实际嵌套层数展开，传入 `None` 显示所有层。重新选择同一层级可清除手动展开或折叠。文档以最外层标题为第 1 层，允许跳过标题级别。
+- Markdown 文档默认显示所有层，层级和手动展开状态随当前标签的文档视图保存。只读时也可调整。当前标题被折叠时，高亮最近的可见上级，正文位置保持不变。
+
+### Markdown 文档编辑区
+
+- 正文、代码块和表格共用最大约 840 像素的居中内容区。长代码和宽表格各自在内部横向滚动。
+- `web/table.js` 在 Crepe 重建表格时恢复横向位置，并将行列菜单限制在表格可见区域。插入行列后选中新建的空行列，避免后续操作影响相邻数据。
+- `web/toolbar.js` 按顶栏实际可用宽度收起末尾按钮，菜单复用 Crepe 的原命令，保留选区和禁用状态。只读时关闭菜单并隐藏顶栏。大纲跳转按当前顶栏的实际高度定位。
 
 ### 节点收藏大纲
 

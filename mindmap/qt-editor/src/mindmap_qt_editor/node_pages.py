@@ -5,10 +5,13 @@ from __future__ import annotations
 import json
 from collections.abc import Callable
 from copy import deepcopy
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from importlib.metadata import entry_points
+from typing import TYPE_CHECKING
 
-from mindmap_core import MindMapError, PathEntry
+from mindmap_core import Asset, MindMapError, PathEntry
+from mindmap_core.formats import validate_directory_capacity
+from mindmap_core.markdown import MARKDOWN_PAGE_TYPE, MARKDOWN_VERSION, empty_markdown
 from mindmap_core.node_pages import GRAPH_PAGE_TYPE, extension_page_id, parse_extension_page_id
 from PySide6.QtCore import Signal
 from PySide6.QtWidgets import (
@@ -23,6 +26,25 @@ from PySide6.QtWidgets import (
 )
 
 from .canvas.navigation import PathNavigation
+from .theme import outline_colors
+
+if TYPE_CHECKING:
+    from .markdown.outline import MarkdownOutline
+
+_BUILTIN_PAGES = (GRAPH_PAGE_TYPE, MARKDOWN_PAGE_TYPE)
+
+
+@dataclass(frozen=True)
+class MarkdownResources:
+    """只给内置文档的能力。读取限于本页图片，写入一次提交源文和新增图片。
+
+    save 进入当前导图的正式保存流程，不能直接访问磁盘。所有调用均在界面线程，
+    页已关闭、版本变化或标签失去编辑权限时宿主拒绝写入。
+    """
+
+    image: Callable[[str], Asset]
+    commit: Callable[[dict, list[Asset]], None]
+    save: Callable[[], None]
 
 
 @dataclass
@@ -41,10 +63,21 @@ class NodePageContext:
     theme_color: Callable
     theme_icon: Callable
     compact: bool = False
+    markdown: MarkdownResources | None = None
 
 
 class NodePageWidget(QWidget):
     """扩展页面的基础接口；内容、视口及编辑权限分别更新，禁止在刷新中写回。"""
+
+    outline = None
+    is_composing = False
+    pending = False
+    uploading = False
+    pending_changed = Signal()
+
+    def flush_input(self) -> bool:
+        """同步提交尚未送达导图的输入。返回 False 时宿主保留页面、焦点和草稿。"""
+        return True
 
     def set_data(self, data: dict) -> None:
         """回显独立数据副本，撤销、重做或其他视图修改时也会调用。"""
@@ -96,7 +129,8 @@ class NodePageRegistry:
 
         if not isinstance(provider, NodePageProvider):
             raise MindMapError("扩展入口必须提供 NodePageProvider")
-        validate_extension_pages({provider.id: {"version": provider.version, "data": {}}})
+        data = empty_markdown() if provider.id == MARKDOWN_PAGE_TYPE else {}
+        validate_extension_pages({provider.id: {"version": provider.version, "data": data}})
         if (not isinstance(provider.title, str) or not provider.title.strip()
                 or not callable(provider.factory) or not callable(provider.create_data)):
             raise MindMapError("扩展页面的名称或工厂无效")
@@ -127,6 +161,16 @@ class NodePageRegistry:
         return registry
 
 
+def markdown_provider() -> NodePageProvider:
+    """返回内置文档入口。首次打开时才加载网页引擎，普通导图不启动浏览器进程。"""
+    def create(context, parent):
+        from .markdown.editor import MarkdownPage
+
+        return MarkdownPage(context, parent)
+
+    return NodePageProvider(MARKDOWN_PAGE_TYPE, "Markdown 文档", create, empty_markdown, MARKDOWN_VERSION)
+
+
 class UnavailableNodePage(NodePageWidget):
     """扩展未安装、版本不支持或构造失败时保留数据并提供返回入口。"""
 
@@ -154,12 +198,16 @@ class NodePageHost(QStackedWidget):
     page_changed = Signal()
     visible_page_changed = Signal()
     state_changed = Signal()
+    pending_changed = Signal()
 
-    def __init__(self, canvas, registry: NodePageRegistry, *, prepare_input, theme_color, theme_icon, report):
+    def __init__(self, canvas, registry: NodePageRegistry, *, prepare_input, theme_color, theme_icon, report,
+                 request_save=None, active_tab=True):
         super().__init__()
         self.canvas, self.registry = canvas, registry
         self._prepare_input, self._theme_color, self._report = prepare_input, theme_color, report
         self._theme_icon = theme_icon
+        self._active_tab = active_tab
+        self._request_save = request_save
         self._target: tuple[str, str] | None = None
         self._record = None
         self._page: NodePageWidget | None = None
@@ -191,12 +239,48 @@ class NodePageHost(QStackedWidget):
         self.setFocusProxy(canvas)
         self.menu_action = canvas.register_action(
             "extension_pages", "扩展详情…", lambda _: self.show_menu(), mutating=False)
+        self.markdown_action = canvas.register_action(
+            "markdown_document", "新建 Markdown 文档",
+            lambda view: self.open_page(view.current_node_id(), MARKDOWN_PAGE_TYPE, create=True), mutating=False)
+        self._unregister_guard = canvas.register_navigation_guard(self.flush_input)
         canvas.document_changed.connect(self._sync)
         canvas.selection_changed.connect(self._selection_changed)
         canvas.page_changed.connect(self._canvas_navigated)
         canvas.editable_changed.connect(self._sync_permissions)
         canvas.extension_page_requested.connect(self.open_node_pages)
+        canvas.markdown_page_requested.connect(self.open_markdown)
+        canvas.editing_changed.connect(self._sync_permissions)
         self._sync_permissions()
+
+    @property
+    def page(self) -> NodePageWidget | None:
+        """返回本标签实际展示的详情控件，供宿主挂接独立大纲及查询输入状态。"""
+        return self._page
+
+    @property
+    def document_outline(self) -> MarkdownOutline | None:
+        """仅已正常载入的内置文档提供专用标题树，其他页面继续使用原生节点大纲。"""
+        if self._page and self._target[1] == MARKDOWN_PAGE_TYPE:
+            return self._page.outline
+        return None
+
+    @property
+    def has_pending_input(self) -> bool:
+        """指示是否存在未提交的改动或正在插入的资源，供状态栏和定时同步查询。"""
+        return bool(self._page and (self._page.pending or self._page.uploading))
+
+    def set_active_tab(self, active: bool) -> None:
+        """前一标签完成输入后再移交编辑权，不改变各自的导图只读设置。"""
+        self._active_tab = active
+        self._sync_permissions()
+
+    def flush_input(self) -> bool:
+        """切页或保存前同步取回网页草稿，避免让异步回调越过页面销毁边界。"""
+        return self._page is None or self._page.flush_input()
+
+    def open_markdown(self, node_id: str) -> None:
+        """点击独立图标只打开已存在的文档，过期的点击不会重建已删除数据。"""
+        self.canvas.call(lambda: self.open_page(node_id, MARKDOWN_PAGE_TYPE))
 
     @property
     def active(self) -> bool:
@@ -216,8 +300,8 @@ class NodePageHost(QStackedWidget):
             return
         node_id = self.canvas.selected_node_ids()[0]
         node = self.canvas.engine.get_node(node_id)
-        types = {provider.id: provider.title for provider in self.registry.providers()}
-        types.update({key: types.get(key, key) for key in node.extension_pages if key != GRAPH_PAGE_TYPE})
+        types = {p.id: p.title for p in self.registry.providers() if p.id not in _BUILTIN_PAGES}
+        types.update({key: types.get(key, key) for key in node.extension_pages if key not in _BUILTIN_PAGES})
         for type_id, title in types.items():
             existing = type_id in node.extension_pages
             action = menu.addAction(("打开" if existing else "添加") + title)
@@ -241,7 +325,7 @@ class NodePageHost(QStackedWidget):
     def open_node_pages(self, node_id: str) -> None:
         """点击节点图标时直接打开唯一扩展；多种扩展由类型菜单选择。"""
         node = self.canvas.engine.get_node(node_id)
-        types = tuple(key for key in node.extension_pages if key != GRAPH_PAGE_TYPE)
+        types = tuple(key for key in node.extension_pages if key not in _BUILTIN_PAGES)
         if len(types) == 1:
             self.open_page(node_id, types[0])
         else:
@@ -262,7 +346,10 @@ class NodePageHost(QStackedWidget):
                 raise MindMapError("该节点没有此扩展详情页")
             if not self.canvas.editable:
                 raise MindMapError("当前导图为只读模式")
-            self.canvas.engine.set_extension_page(node_id, type_id, provider.create_data(), version=provider.version)
+            if type_id == MARKDOWN_PAGE_TYPE:
+                self.canvas.engine.set_markdown_document(node_id, provider.create_data())
+            else:
+                self.canvas.engine.set_extension_page(node_id, type_id, provider.create_data(), version=provider.version)
             record = self.canvas.engine.extension_page(node_id, type_id)
         self._release_page()
         self._switching = True
@@ -275,6 +362,7 @@ class NodePageHost(QStackedWidget):
             self._target, self._record = (node_id, type_id), deepcopy(record)
             self._page_token = object()
             self._page = self._create_page(provider, record)
+            self._page.pending_changed.connect(self.pending_changed.emit)
             self._body.addWidget(self._page)
             try:
                 self._page.restore_state(deepcopy(self._states.get(self.current_page_id, {})))
@@ -355,6 +443,33 @@ class NodePageHost(QStackedWidget):
         context = NodePageContext(
             read, write,
             self.state_changed.emit, self._report, self._theme_color, self._theme_icon)
+        if target[1] == MARKDOWN_PAGE_TYPE:
+            def image(key):
+                if self._disposed or self._page_token is not token:
+                    raise MindMapError("文档已关闭")
+                return self.canvas.engine.markdown_image(target[0], key)
+
+            def commit(data, images):
+                # 已在输入提交边界内，不能调用通用 write 再次发起网页取稿。
+                if not self._active_tab or not self.canvas.editable or self._disposed or self._page_token is not token:
+                    raise MindMapError("此标签已关闭或没有文档编辑权限")
+                current = self.canvas.engine.extension_page(*target)
+                if current is None or current["version"] != provider.version:
+                    raise MindMapError("文档已删除或版本已更改")
+                # 与普通附件共用目录容量检查。预演只在加入资源时运行，逐字输入
+                # 不遍历或编码整份导图。超限时既不留下孤立资源，也不生成历史。
+                if images:
+                    with self.canvas.engine.preview_operation() as (candidate, _):
+                        self.canvas.engine.set_markdown_document(target[0], data, images)
+                        validate_directory_capacity(candidate)
+                with self.canvas.engine.event_source(self.canvas.interaction_id):
+                    self.canvas.engine.set_markdown_document(target[0], data, images)
+
+            def save():
+                if self._active_tab and self._page_token is token and self._request_save:
+                    self._request_save()
+
+            context.markdown = MarkdownResources(image, commit, save)
         page = None
         try:
             page = provider.factory(context, self.detail)
@@ -377,9 +492,9 @@ class NodePageHost(QStackedWidget):
             self.canvas.error_occurred.emit(message)
             return UnavailableNodePage(message, self.detail)
 
-    def close_page(self) -> None:
-        """返回原导图；不提交内容事务，也不改变导图缩放和滚动位置。"""
-        if not self.active:
+    def close_page(self, *, removed=False) -> None:
+        """提交草稿后返回原导图并保留视口。页面已被删除时禁止用旧稿重建页面。"""
+        if not self.active or (not removed and not self.flush_input()):
             return
         self._release_page()
         self.setCurrentWidget(self.canvas)
@@ -413,7 +528,7 @@ class NodePageHost(QStackedWidget):
             except MindMapError:
                 record = None
             if record is None:
-                self.close_page()
+                self.close_page(removed=True)
             else:
                 if record["version"] != self._record["version"]:
                     # 外部更新或撤销可能跨业务版本；重新经过工厂版本门禁，不能把
@@ -434,13 +549,22 @@ class NodePageHost(QStackedWidget):
     def _sync_permissions(self, *_):
         single = self.canvas.graph is None and self.canvas.selection_count == 1
         node = self.canvas.document_view.nodes.get(self.canvas.current_node_id()) if single else None
-        visible = bool(self.canvas.graph is None and (self.registry.providers() or (
-            node and any(key != GRAPH_PAGE_TYPE for key in node.extension_pages))))
+        visible = bool(self.canvas.graph is None and (
+            any(p.id not in _BUILTIN_PAGES for p in self.registry.providers())
+            or node and any(key not in _BUILTIN_PAGES for key in node.extension_pages)))
         self.menu_action.setVisible(visible)
         self.menu_action.setEnabled(visible and single and not self.canvas.is_editing)
-        self.remove_button.setEnabled(self.canvas.editable)
+        exists = bool(node and MARKDOWN_PAGE_TYPE in node.extension_pages)
+        available = bool(node and not node.is_image_node and self.registry.get(MARKDOWN_PAGE_TYPE))
+        self.markdown_action.setText(("打开" if exists else "新建") + " Markdown 文档")
+        self.markdown_action.setVisible(available)
+        self.markdown_action.setEnabled(available and not self.canvas.is_editing and (exists or self.canvas.editable))
+        markdown = self.active and self._target[1] == MARKDOWN_PAGE_TYPE
+        editable = self.canvas.editable and (not markdown or self._active_tab)
+        self.remove_button.setText("删除文档…" if markdown else "删除此详情页…")
+        self.remove_button.setEnabled(editable)
         if self._page is not None:
-            self._page.set_editable(self.canvas.editable)
+            self._page.set_editable(editable)
 
     def _selection_changed(self, *_):
         if self.active and not self._switching and self._target[0] not in self.canvas.selected_node_ids():
@@ -456,14 +580,36 @@ class NodePageHost(QStackedWidget):
             self.visible_page_changed.emit()
 
     def _sync_path(self):
+        """同步可见路径和完整路径，保留扩展页的真实标识及所属节点。
+
+        Markdown 末项用所属节点原名配文档图标，普通祖先只进入完整路径。
+        完整路径保留「节点名 › Markdown 文档」，供提示、复制及上级菜单使用。
+        其他扩展页仍展示所有祖先和扩展名称。
+        """
         node_id, type_id = self._target
         provider = self.registry.get(type_id)
-        path = self.canvas.engine.node_path(node_id)
-        path.append(PathEntry(self.current_page_id, node_id, provider.title if provider else type_id, True))
-        kinds = {entry.page_id: self.canvas.engine.page_summary(entry.page_id).kind
-                 for entry in path if self.canvas.engine.page_summary(entry.page_id) is not None}
-        kinds[self.current_page_id] = "extension"
-        self.navigation.set_path(path, page_id=self.current_page_id, page_kinds=kinds, reference_return=True)
+        engine = self.canvas.engine
+        full = engine.node_path(node_id)
+        markdown = type_id == MARKDOWN_PAGE_TYPE
+        current = PathEntry(self.current_page_id, node_id, provider.title if provider else type_id, True)
+        full_entries = (*full, current)
+        if markdown:
+            path = self.canvas.navigation_page_entries(node_id)
+            # 所属节点恰好是页根时，仅将这个页根合入文档末项，同名的上级页面仍能跳转。
+            if path and path[-1].node_id == node_id:
+                path.pop()
+            current = replace(current, text=full[-1].text)
+        else:
+            path = full
+        kinds = {}
+        for page_id in dict.fromkeys(entry.page_id for entry in full):
+            if page_id == engine.inspiration_id:
+                kinds[page_id] = "inspiration"
+            elif summary := engine.page_summary(page_id):
+                kinds[page_id] = summary.kind
+        kinds[current.page_id] = "markdown" if markdown else "extension"
+        self.navigation.set_path([*path, current], page_id=current.page_id, page_kinds=kinds,
+                                 reference_return=True, full_entries=full_entries)
 
     def _navigate(self, page_id, node_id):
         if parse_extension_page_id(page_id):
@@ -471,10 +617,11 @@ class NodePageHost(QStackedWidget):
         self.canvas.call(lambda: self.navigate_to_page(page_id, node_id))
 
     def _confirm_remove(self):
-        if not self.active or not self.canvas.editable:
+        if not self.active or not self.remove_button.isEnabled() or not self.flush_input():
             return
         target = self._target
-        answer = QMessageBox.question(self, "删除扩展详情页", "删除此节点的专用详情页？删除后可以撤销。")
+        name = "Markdown 文档" if target[1] == MARKDOWN_PAGE_TYPE else "扩展详情页"
+        answer = QMessageBox.question(self, "删除" + name, f"删除此节点的{name}？删除后可以撤销。")
         if (answer == QMessageBox.StandardButton.Yes and self._target == target
                 and not self._disposed and self.canvas.editable):
             self.canvas.call(lambda: self.canvas.engine.remove_extension_page(*target))
@@ -513,8 +660,11 @@ class NodePageHost(QStackedWidget):
                 pass
 
     def refresh_theme(self) -> None:
-        """同步页面导航和当前扩展的外观。"""
-        self.navigation.set_ui_colors(self.canvas.ui_colors)
+        """让导航与文档大纲跟随宿主色板，切换主题时保留大纲的展开、选择和滚动状态。"""
+        colors = self.canvas.ui_colors
+        self.navigation.set_ui_colors(colors)
+        if outline := self.document_outline:
+            outline.set_tree_colors(outline_colors(colors))
         if self._page is not None:
             self._page.apply_theme()
 
@@ -523,9 +673,12 @@ class NodePageHost(QStackedWidget):
         if self._disposed:
             return
         self._disposed = True
+        self._unregister_guard()
         self._release_page()
         self.canvas.document_changed.disconnect(self._sync)
         self.canvas.selection_changed.disconnect(self._selection_changed)
         self.canvas.page_changed.disconnect(self._canvas_navigated)
         self.canvas.editable_changed.disconnect(self._sync_permissions)
         self.canvas.extension_page_requested.disconnect(self.open_node_pages)
+        self.canvas.markdown_page_requested.disconnect(self.open_markdown)
+        self.canvas.editing_changed.disconnect(self._sync_permissions)

@@ -10,6 +10,7 @@ _PAGE_ICON_BODIES = {
     "attachment": '<path d="m8 13 6-6a2.2 2.2 0 0 1 3.1 3.1l-7 7a3.8 3.8 0 0 1-5.4-5.4l7.7-7.7a5.2 5.2 0 0 1 7.4 7.4l-7.7 7.7"/>',
     "main": '<path d="m3 10 9-7 9 7M5 9v12h14V9M9 21v-8h6v8"/>',
     "detail": '<circle cx="12" cy="12" r="9"/><path d="M12 11v6m0-10h.01"/>',
+    "markdown": '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8zM14 2v6h6M8 17v-6l4 4 4-4v6"/>',
     "extension": '<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><path d="M14 17h7m-3.5-3.5v7"/>',
     "graph": '<circle cx="5" cy="12" r="2.5"/><circle cx="18" cy="5" r="2.5"/><circle cx="18" cy="19" r="2.5"/><path d="m7.3 10.7 8.4-4.4m-8.4 7 8.4 4.4M18 7.5v9"/>',
     "hyperlink": '<path d="M14 3h7v7m0-7-9 9m-2-8H5a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2h13a2 2 0 0 0 2-2v-5"/>',
@@ -29,7 +30,7 @@ _PAGE_ICON_BODIES = {
 def page_icon_body(kind: str) -> str:
     """取得页面图标的 SVG 图形体，供共享 UI 的多状态图标工厂复用。
 
-    kind 接受 main、detail、submap、reference、extension、graph、attachment 和 hyperlink。
+    kind 接受 main、detail、submap、reference、markdown、extension、graph、attachment 和 hyperlink。
     返回值使用 24×24 坐标，调用方负责 SVG 外壳、颜色、两单位描边及圆角端点。未知类别抛出 ValueError，
     不把数据错误静默显示成另一种页面。本接口不创建 Qt 对象或读取文档。
     """

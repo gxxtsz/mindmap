@@ -52,7 +52,7 @@ engine.undo()
 
 保存已有导图目录时，可将当前快照、最近一次打开或落盘的快照及其目录版本传给 `prepare_directory_update`。将返回的目录更新交给 `save_directory`，只编码受影响的页面及变更的清单和资源。成功返回后，使用本次实际写入的快照和版本作为下次基准。
 
-目录格式版本为 1。主图和灵感区分别存于 `pages/main.json` 和 `pages/inspiration.json`，子导图及详情页按稳定 ID 定位。页面内按节点 ID 排列，实际子节点顺序由 `children` 记录。图片使用 `assets/<SHA-256>`，文件清单及全局配置在 `mindmap.json`。目录加载时会校验页面归属、跨页关系和图片完整性。
+目录格式通常为版本 1，包含 Markdown 插图时为版本 2。主图和灵感区分别存于 `pages/main.json` 和 `pages/inspiration.json`，子导图及详情页按稳定 ID 定位。页面内按节点 ID 排列，实际子节点顺序由 `children` 记录。图片使用 `assets/<SHA-256>`，文件清单及全局配置在 `mindmap.json`。目录加载时会校验页面归属、跨页关系和图片完整性。
 
 目录读写使用同路径进程锁。保存暂存于同卷的父目录，写入中断时由下一次打开或保存恢复。其他程序直接修改同一工作区时，应用在提交前通过内容摘要检查是否发生冲突。
 
@@ -396,6 +396,10 @@ engine.undo()
 ## 节点图和专用详情页
 
 `Node.extension_pages` 按扩展类型保存 `{ "version": 正整数, "data": JSON对象 }`。每节点每类型最多一页，可与普通详情页及子导图共存。普通详情页中的文字节点也可拥有专用页面，纯图片节点不能拥有页面。
+
+内置 `markdown` 页仅适用于树形文字节点。业务版本 1 保存 `source` 源文与 `images` 图片标识列表，空文档由 `empty_markdown()` 创建。编辑器依据图片节点收集实际引用，源文中的图片地址为 `mindmap-asset:<SHA-256>`。代码示例和普通文字不产生图片引用。
+
+`engine.set_markdown_document(node_id, data, images)` 将正文和新增的 `Asset` 一次性写入历史。读取图片使用 `engine.markdown_image(node_id, asset_id)`，只允许读取本页已引用的图片。删除页面使用 `engine.remove_extension_page(node_id, "markdown")`。普通节点配图和文档插图共享资源时，移除其中一个引用会保留其余引用。存在 Markdown 插图时，完整原生文件和剪贴板容器最低使用版本 19，旧版程序无法按正确的引用关系清理这些资源。
 
 内置图通过 `node_graph`、`set_node_graph` 和 `remove_node_graph` 读写。`graph_page_id(owner_id)` 返回导航标识，可用于查询页面摘要或单页投影。图内标识只在一张图内有效，手动位置与图内容共同进入事务。
 

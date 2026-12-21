@@ -34,9 +34,11 @@ from mindmap_core.graph import (
     LEGACY_GRAPH_GROUP_VERSION,
     NodeGraph,
 )
+from mindmap_core.markdown import markdown_images
 from mindmap_core.node_pages import GRAPH_PAGE_TYPE
 
-SCHEMA_VERSION = 18
+SCHEMA_VERSION = 19
+_MARKDOWN_IMAGE_SCHEMA_VERSION = 19
 _NODE_TASK_SCHEMA_VERSION = 18
 _GRAPH_HYPERLINK_SCHEMA_VERSION = 17
 _NODE_FAVORITE_SCHEMA_VERSION = 16
@@ -80,7 +82,7 @@ def to_dict(document: MindMapDocument, *, embed_assets: bool = True) -> dict:
 
     节点树使用 root_id + nodes 的邻接表表达，避免深层嵌套超出 JSON 递归限制。
     默认内嵌资源；容器写入时由调用方关闭内嵌并将原始字节写入 assets/。
-    树节点或图节点任务需要版本 18。图节点链接需要版本 17，
+    Markdown 插图需要版本 19。树节点或图节点任务需要版本 18。图节点链接需要版本 17，
     原有树节点链接沿用既有版本。节点收藏需要版本 16，
     图节点叠放顺序需要版本 15，转接线来源需要版本 14。
     可连线的图分组需要版本 13，图图片节点需要版本 11，文件附件需要版本 10，
@@ -111,6 +113,8 @@ def to_dict(document: MindMapDocument, *, embed_assets: bool = True) -> dict:
         if node.attachment is not None:
             version = max(version, _ATTACHMENT_SCHEMA_VERSION)
         if node.extension_pages:
+            if markdown_images(node):
+                version = max(version, _MARKDOWN_IMAGE_SCHEMA_VERSION)
             graph = record["extension_pages"].get(GRAPH_PAGE_TYPE)
             version = max(version, 6 + graph["version"] if graph else 7)
         elif node.page_reference_root_id is not None:
@@ -283,6 +287,8 @@ def _from_dict(data: dict, *, resources=None, copy_input=False,
         else:
             document.inspiration = InspirationArea(layout=deepcopy(document.layout), theme=deepcopy(document.theme))
         validation = ValidatedDocument(document)
+        if version < _MARKDOWN_IMAGE_SCHEMA_VERSION and any(markdown_images(n) for n in document.nodes.values()):
+            raise MindMapError("Markdown 插图需要文档版本 19")
         return validation if with_validation else validation.document
     except MindMapError:
         raise

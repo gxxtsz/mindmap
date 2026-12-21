@@ -58,6 +58,7 @@ _SVG_BODIES = {
     "main": page_icon_body("main"),
     "detail": page_icon_body("detail"),
     "extension": page_icon_body("extension"),
+    "markdown": page_icon_body("markdown"),
     "graph": page_icon_body("graph"),
     "submap": page_icon_body("submap"),
     "page_up": '<path d="M12 21V4m-6 6 6-6 6 6"/>',

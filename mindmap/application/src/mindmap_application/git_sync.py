@@ -371,7 +371,8 @@ class GitSyncController(QObject):
     def _pending_save(document: MindMapDocumentHandle | None) -> bool:
         """只读检查共享文档的各个视图和保存状态，保留正在输入的草稿和候选。"""
         return bool(document and (document.is_dirty or document.is_writing or any(
-            view.canvas.is_editing or view.is_composing or view.panels.has_pending_edits for view in document.views)))
+            view.canvas.is_editing or view.is_composing or view.panels.has_pending_edits
+            or view.pages.has_pending_input for view in document.views)))
 
     def _render(self, *_):
         if self._disposed:

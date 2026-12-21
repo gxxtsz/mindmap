@@ -7,6 +7,7 @@ from html import escape
 from weakref import ref
 
 from mindmap_core.layouts import resolve_tree_spacing
+from mindmap_core.markdown import MARKDOWN_PAGE_TYPE
 from mindmap_core.node_pages import GRAPH_PAGE_TYPE
 from mindmap_qt_render import NodeVisual, paint_page_icon
 from mindmap_qt_render.items import NodeItem as StaticNodeItem
@@ -200,6 +201,7 @@ class PageControlItem(QGraphicsObject):
         "submap": ("submap_id", "进入子导图"),
         "reference": ("page_reference_root_id", "打开引用页面"),
         "extension": ("extension_pages", "打开扩展详情"),
+        "markdown": ("extension_pages", "打开 Markdown 文档"),
         "graph": ("extension_pages", "打开图"),
         "hyperlink": ("hyperlink", "打开链接"),
         "attachment": ("attachment", "打开附件"),
@@ -271,6 +273,8 @@ class PageControlItem(QGraphicsObject):
             return False
         if self.kind == "graph":
             return GRAPH_PAGE_TYPE in item.node.extension_pages
+        if self.kind == "markdown":
+            return MARKDOWN_PAGE_TYPE in item.node.extension_pages
         if item.owner.graph is not None:
             return bool(getattr(item.node, self.field_name))
         target = (item.owner.engine.resolve_detail_page(item.node.id)[1] if self.kind == "detail"
@@ -341,6 +345,7 @@ class NodeItem(StaticNodeItem):
         self.submap_control = SubmapControlItem(self) if owner is not None else None
         self.reference_control = None
         self.extension_control = None
+        self.markdown_control = None
         self.graph_control = None
         self.hyperlink_control = None
         self.attachment_control = None
@@ -434,6 +439,7 @@ class NodeItem(StaticNodeItem):
         """同步可选入口和导入状态，隐藏后的控件可复用。"""
         pending_kind = self.owner._pending_file_kind(self.node.id) if self.owner is not None else None
         for kind, attr in (("extension", "extension_control"), ("graph", "graph_control"),
+                           ("markdown", "markdown_control"),
                            ("hyperlink", "hyperlink_control"),
                            ("attachment", "attachment_control"), ("svg_import", "svg_import_control")):
             control = getattr(self, attr)

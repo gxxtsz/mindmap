@@ -1,0 +1,127 @@
+/* 顶栏的横向尺寸全部由元素本身提供，供 toolbar.js 在分屏改变时实测。 */
+.milkdown .milkdown-top-bar {
+  display: flex;
+  flex-wrap: nowrap;
+  min-height: var(--bar-height);
+  padding: 0 10px;
+  background: var(--crepe-color-background);
+  border-block: 1px solid var(--line);
+  z-index: 100;
+}
+.readonly .milkdown .milkdown-top-bar,
+#editor .milkdown-top-bar [hidden] { display: none; }
+.milkdown .milkdown-top-bar .top-bar-inner {
+  flex: 1;
+  min-width: 0;
+  flex-wrap: nowrap;
+  /* 测量全量按钮时防止临时出现页面滚动条，避免它改变可用宽度并反复触发测量。 */
+  overflow: clip;
+}
+.milkdown .milkdown-top-bar .top-bar-heading-selector {
+  /* 让下拉菜单相对顶栏定位，展开时不受测量区裁剪。 */
+  position: static;
+  padding: 0;
+}
+.milkdown .milkdown-top-bar .top-bar-heading-dropdown { left: 6px; }
+.milkdown .milkdown-top-bar .top-bar-heading-button {
+  width: 78px;
+  padding: 0 7px;
+  justify-content: space-between;
+  color: var(--tool-ink);
+}
+.milkdown .milkdown-top-bar .top-bar-heading-button .top-bar-heading-label {
+  min-width: 0;
+  color: inherit;
+  font-size: 13px;
+  font-weight: 500;
+}
+.milkdown .milkdown-top-bar .top-bar-heading-button .top-bar-chevron { width: 14px; }
+.milkdown .milkdown-top-bar .top-bar-heading-button .top-bar-chevron svg {
+  width: 14px;
+  color: inherit;
+  stroke: currentColor;
+}
+.milkdown :is(.top-bar-divider, .milkdown-toolbar .divider) {
+  background: linear-gradient(var(--line), var(--line)) center/1px 100% no-repeat;
+  width: 13px;
+  height: 16px;
+  margin: 0;
+}
+.milkdown .milkdown-toolbar {
+  align-items: center;
+  padding: 3px;
+  background: var(--crepe-color-background);
+  border: 1px solid var(--line);
+  box-shadow: 0 4px 14px #121e341a;
+}
+.milkdown:has(.top-bar-more[aria-expanded="true"]) .milkdown-toolbar { display: none; }
+.milkdown :is(.milkdown-top-bar,.milkdown-toolbar) button {
+  color: var(--tool-ink);
+  cursor: pointer;
+  border-radius: 5px;
+}
+.milkdown :is(.top-bar-item, .top-bar-more, .milkdown-toolbar .toolbar-item) {
+  display: inline-flex;
+  justify-content: center;
+  align-items: center;
+  flex: none;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  margin: 0;
+}
+.milkdown :is(.top-bar-item, .top-bar-more, #top-bar-menu, .milkdown-toolbar .toolbar-item) svg {
+  width: 17px;
+  height: 17px;
+  color: inherit;
+  fill: currentColor;
+}
+.milkdown :is(.milkdown-top-bar,.milkdown-toolbar) button:enabled:hover {
+  color: var(--crepe-color-primary);
+  background-color: var(--crepe-color-hover);
+}
+.milkdown :is(.milkdown-top-bar,.milkdown-toolbar) button:is(.active,[aria-expanded="true"]) {
+  background-color: var(--tool-active);
+  color: var(--crepe-color-primary);
+}
+.milkdown :is(.milkdown-top-bar,.milkdown-toolbar) button:disabled {
+  opacity: .45;
+  cursor: default;
+}
+
+/* 两个下拉菜单均限制在视口内，矮分屏只滚动菜单本身。 */
+.milkdown .milkdown-top-bar :is(.top-bar-heading-dropdown, #top-bar-menu) {
+  position: absolute;
+  top: calc(100% + 4px);
+  max-height: calc(100vh - var(--bar-height) - 12px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  width: min(164px, 100vw - 24px);
+  min-width: 0;
+  background: var(--crepe-color-background);
+  padding: 5px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  box-shadow: 0 6px 18px #121e3426;
+}
+.milkdown #top-bar-menu { right: 6px; }
+.milkdown #top-bar-menu hr {
+  margin: 4px 6px;
+  border: 0;
+  border-top: 1px solid var(--line);
+}
+.milkdown .milkdown-top-bar :is(.top-bar-heading-dropdown, #top-bar-menu) button {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  gap: 10px;
+  padding: 6px 9px;
+  font: 13px/20px var(--crepe-font-default);
+}
+@media (max-width: 540px) {
+  .milkdown .milkdown-top-bar { padding-inline: 5px; }
+}
+@media (max-width: 120px) {
+  .milkdown .milkdown-top-bar .top-bar-heading-button { width: 32px; }
+  .milkdown .milkdown-top-bar .top-bar-heading-label { display: none; }
+}

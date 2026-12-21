@@ -141,6 +141,7 @@ class MindMapWidget(
     inspirations_detached = Signal(list)
     # 节点上的扩展图标只发出导航意图，具体页面由所属导图标签的 NodePageHost 打开。
     extension_page_requested = Signal(str)
+    markdown_page_requested = Signal(str)
     # 选线仅影响本标签。数量供宿主更新状态栏，不触发文档保存。
     graph_edge_selection_changed = Signal(int)
 
@@ -526,8 +527,8 @@ class MindMapWidget(
             ("cut", "剪切", "Ctrl+X", lambda w: w.cut(), True),
             ("paste", "粘贴", "Ctrl+V", lambda w: w.paste(), True),
             ("select_all", "全选", "Ctrl+A", lambda w: w.select_all_nodes(), False),
-            ("undo", "撤销", "Ctrl+Z", lambda w: w.engine.undo(), True),
-            ("redo", "重做", ["Ctrl+Y", "Ctrl+Shift+Z"], lambda w: w.engine.redo(), True),
+            ("undo", "撤销", "Ctrl+Z", lambda w: w._apply_history(w.engine.undo), True),
+            ("redo", "重做", ["Ctrl+Y", "Ctrl+Shift+Z"], lambda w: w._apply_history(w.engine.redo), True),
             ("move_up", "上移", "Ctrl+Up", lambda w: w.engine.move_up(w.current_node_id()), True),
             (
                 "move_down",
@@ -661,6 +662,11 @@ class MindMapWidget(
         branch_action = self._actions["branch_style"]
         branch_action.setMenu(self.branch_menu)
         self._sync_branch_actions()
+
+    def _apply_history(self, operation):
+        """先提交详情页尚未送达的输入，避免刚输入就点工具栏撤销时误删整篇文档。"""
+        if all(guard() for guard in tuple(self._navigation_guards)):
+            operation()
 
     def _update_actions(self):
         editing = self.editor is not None

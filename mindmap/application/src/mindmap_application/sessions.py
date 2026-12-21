@@ -6,7 +6,7 @@ from pathlib import Path
 
 from mindmap_desktop_api import path_key
 from mindmap_qt_editor.canvas import MindMapFileController
-from PySide6.QtCore import QObject, Qt
+from PySide6.QtCore import QObject, Qt, QTimer
 from PySide6.QtWidgets import QApplication
 
 from .views import MindMapEditorView
@@ -85,7 +85,8 @@ class MindMapSessions(QObject):
             self.window.show_status_message("请先完成输入法候选，再复制标签")
             return False
         for view in inputs:
-            view.commit_input()
+            if not view.commit_input():
+                return False
         state = source.capture_state()
         candidate = MindMapEditorView(self, document=source.document)
         try:
@@ -177,10 +178,16 @@ class MindMapSessions(QObject):
             focus = QApplication.focusWidget()
             old = self.active
             if old and not old.disposed:
-                old.commit_input()
+                if not old.commit_input() and old.pages.page is not None:
+                    # 网页正在组合输入、处理图片或写入失败时保留原稿和编辑权。
+                    QTimer.singleShot(0, lambda: self.window.context.documents.activate_view(old.id)
+                                      if not old.disposed else None)
+                    return
+                old.pages.set_active_tab(False)
                 old.close_popups()
             self.active_id = session_id
             if self.active is not None:
+                self.active.pages.set_active_tab(True)
                 # 标签及分屏切换时重新读取，允许外部文件变化在下次激活时更新。
                 self.active.document._refresh_file_size()
             self.window._bind_session(self.active)

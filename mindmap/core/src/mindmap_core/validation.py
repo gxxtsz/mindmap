@@ -10,6 +10,7 @@ from .attachments import BINARY_MEDIA_TYPE, FileAttachment
 from .branch_styles import get_branch_style
 from .config import LayoutConfig
 from .errors import MindMapError
+from .markdown import MARKDOWN_PAGE_TYPE, markdown_images
 from .models import (
     SVG_MEDIA_TYPE,
     Asset,
@@ -202,6 +203,10 @@ def validate_node(document, node_id, node, *, json_data=True):
             raise MindMapError("图片必须关联图片资源")
     if node.attachment is not None and not isinstance(node.attachment, FileAttachment):
         raise MindMapError("节点附件记录无效")
+    for asset_id in markdown_images(node):
+        image = document.assets.get(asset_id)
+        if not isinstance(image, Asset) or not image.is_image:
+            raise MindMapError(f"Markdown 图片资源缺失或类型无效：{asset_id}")
     for asset_id in graph_image_ids(node):
         image = document.assets.get(asset_id)
         if not isinstance(image, Asset) or image.media_type != SVG_MEDIA_TYPE:
@@ -251,6 +256,7 @@ def _validate_graph_members(document, node) -> dict[str, str]:
             target = document.nodes.get(key)
             if (target is None or target.children or target.is_image_node or target.page_reference_root_id
                     or target.attachment is not None or target.task_checked is not None
+                    or MARKDOWN_PAGE_TYPE in target.extension_pages
                     or target.text != entry["title"]):
                 raise MindMapError("图节点的附页实体不存在或不一致")
     return members
@@ -329,6 +335,7 @@ def validate_changes(state, journal):
         validate_node(document, key, node)
         if key in state.graph_nodes and (node.children or node.is_image_node or node.page_reference_root_id
                                          or node.attachment is not None or node.task_checked is not None
+                                         or MARKDOWN_PAGE_TYPE in node.extension_pages
                                          or key in state.parents or key in state.root_pages):
             raise MindMapError("图节点的文档归属无效")
         old = journal.nodes[key]

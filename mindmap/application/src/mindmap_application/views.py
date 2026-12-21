@@ -98,9 +98,10 @@ class MindMapEditorView(QObject):
         self.pages = NodePageHost(
             self.canvas, owner.window.page_registry, prepare_input=self.prepare_input,
             theme_color=owner.window.context.ui.theme_color, theme_icon=owner.window.context.ui.theme_icon,
-            report=self._file_message)
+            report=self._file_message, active_tab=False, request_save=self.document.save)
         self._reset_page_history()
         self.pages.page_changed.connect(self._extension_page_changed)
+        self.pages.pending_changed.connect(owner.window._sync_document)
         self.pages.visible_page_changed.connect(self._visible_page_changed)
         self.pages.state_changed.connect(self._view_state_changed)
         self.canvas.document_changed.connect(self._reset_history_on_document_replacement)
@@ -123,6 +124,8 @@ class MindMapEditorView(QObject):
     def status_text(self):
         """生成当前标签的状态栏说明；图页分别显示节点和连线的选择数量。"""
         if self.pages.active:
+            if self.pages.document_outline is not None:
+                return "Markdown 文档 · " + ("随导图自动保存" if self.canvas.editable else "只读")
             return "节点扩展详情 · 内容随当前导图保存"
         size = self.document._file_size_bytes
         value = float(size or 0)
@@ -150,7 +153,7 @@ class MindMapEditorView(QObject):
             return "保存冲突"
         if self.document.last_error:
             return "保存失败"
-        if self.canvas.is_editing or self.is_composing:
+        if self.canvas.is_editing or self.is_composing or self.pages.has_pending_input:
             return "正在编辑 · 正在写入" if self.document.is_writing else "正在编辑"
         if self.document.is_writing:
             return "正在写入"
@@ -169,8 +172,7 @@ class MindMapEditorView(QObject):
         if self.is_composing:
             self.owner.window.show_status_message("请先完成输入法候选，再保存或关闭导图")
             return False
-        self.commit_input()
-        return True
+        return self.commit_input()
 
     def capture_state(self):
         return {"version": 1, **self.canvas.capture_page_view_state(), "extension": self.pages.capture_state()}
@@ -294,7 +296,8 @@ class MindMapEditorView(QObject):
 
         保存和关闭共用该边界，任一组件仍有候选时等待用户确认，不强制提交草稿。
         """
-        return self.canvas.is_composing or self.panels.is_composing
+        page = self.pages.page if hasattr(self, "pages") else None
+        return self.canvas.is_composing or self.panels.is_composing or bool(page and page.is_composing)
 
     def commit_input(self):
         """提交本会话的有效输入并保留调用前焦点，批量保存不得激活后台分屏。
@@ -302,19 +305,22 @@ class MindMapEditorView(QObject):
         原地编辑器的完成处理会把焦点交回自己的画布。切换会话或保存其他标签时，
         必须在同一事件循环内还原原焦点，避免停靠层将旧画布再次判定为活动导图。
         """
-        if self.is_composing:
-            return
+        if self.is_composing or not self.pages.flush_input():
+            return False
         focus = QApplication.focusWidget()
         with self.engine.event_source(self.canvas.interaction_id):
             self.panels.flush_pending_edits()
             self.canvas.finish_edit(commit=True)
         if focus is not None and focus.isVisible() and QApplication.focusWidget() is not focus:
             focus.setFocus(Qt.FocusReason.OtherFocusReason)
+        return True
 
 
     def close_popups(self):
         """离开会话时关闭旧菜单、候选预览和字段下拉框，拒绝迟到的选择回调。"""
         self.canvas.cancel_transient_ui()
+        if self.pages.document_outline is not None:
+            self.pages.document_outline.close_popups()
         self.panels.close_popups()
         self.favorites.close_popups()
         self.inspiration.close_popups()

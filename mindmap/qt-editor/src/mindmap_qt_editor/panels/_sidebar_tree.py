@@ -1,14 +1,24 @@
-"""大纲和收藏共用的树形外观，模型和导航由各面板管理。"""
+"""思维导图大纲、Markdown 大纲和收藏共用的树形外观，模型和导航由各面板管理。"""
 
 from __future__ import annotations
 
 from math import ceil, floor
 
 from PySide6.QtCore import QEvent, QPointF, QRect, Qt
-from PySide6.QtGui import QAccessible, QAccessibleTableModelChangeEvent, QColor, QPainter, QPen, QPolygonF
-from PySide6.QtWidgets import QAbstractItemView, QTreeView
+from PySide6.QtGui import (
+    QAccessible,
+    QAccessibleTableModelChangeEvent,
+    QAction,
+    QActionGroup,
+    QColor,
+    QPainter,
+    QPen,
+    QPolygonF,
+)
+from PySide6.QtWidgets import QAbstractItemView, QLabel, QMenu, QTreeView, QTreeWidget, QVBoxLayout
 
-from mindmap_qt_editor.theme import UiColors, apply_ui_palette, scrollbar_styles
+from mindmap_qt_editor.icons import toolbar_icon
+from mindmap_qt_editor.theme import UiColors, apply_ui_palette, menu_styles, scrollbar_styles
 
 # 所有几何尺寸使用 Qt 逻辑像素，由 Qt 统一适配系统缩放。条目右侧留白同时
 # 用于样式表和收藏的键盘焦点描边，避免描边越过条目底色的边界。
@@ -18,13 +28,15 @@ _FONT_SIZE = 12
 ITEM_RIGHT_MARGIN = 8
 
 
-class SidebarTreeView(QTreeView):
-    """提供统一的行和分支样式，展开命中、选择与键盘输入沿用原生树。"""
+class _SidebarTreeStyle:
+    """为两种 Qt 树控件共用行、分支及主题绘制，选择与键盘输入交给各自的原生树。"""
 
     def __init__(self, parent=None):
         """设置通用行几何与视口行为，调用方负责安装模型并提供界面色板。"""
         super().__init__(parent)
         self._tree_colors: UiColors | None = None
+        self.empty_label: QLabel | None = None
+        self.depth_menu: QMenu | None = None
         self._branch_hover_position = None
         self.setHeaderHidden(True)
         self.setUniformRowHeights(True)
@@ -36,6 +48,62 @@ class SidebarTreeView(QTreeView):
         self.setMouseTracking(True)
         self.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
         self.collapsed.connect(self._refresh_accessible_rows)
+
+    def setup_outline(self, empty_text: str, *, max_depth: int, default_depth: int | None) -> None:
+        """在首次应用色板前初始化大纲视口、空提示和标题栏层级菜单。
+
+        max_depth 指定当前大纲可选的最大层数，default_depth 为 None 时显示所有层。
+        每棵树持有自己的动作和菜单，宿主只在标题栏展示活动大纲的入口。
+        """
+        self.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.setDragDropMode(QAbstractItemView.DragDropMode.NoDragDrop)
+        self.setMinimumWidth(180)
+        self.setHorizontalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
+        self.empty_label = QLabel(empty_text, self.viewport())
+        self.empty_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.empty_label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        QVBoxLayout(self.viewport()).addWidget(self.empty_label)
+        self.empty_label.hide()
+        self.depth_menu = QMenu(self)
+        self.depth_action = QAction(self)
+        self.depth_action.setMenu(self.depth_menu)
+        self._depth_group = QActionGroup(self)
+        self._depth_actions = {}
+        for depth in (None, *range(1, max_depth + 1)):
+            action = self.depth_menu.addAction("显示所有层" if depth is None else f"显示{depth}层")
+            action.setCheckable(True)
+            action.setData(depth)
+            self._depth_group.addAction(action)
+            self._depth_actions[depth] = action
+            action.triggered.connect(lambda checked=False, value=depth: self.set_display_depth(value))
+        self._display_depth = default_depth
+        self._select_depth(default_depth)
+
+    @property
+    def display_depth(self) -> int | None:
+        """返回最近应用的层级预设。顶层为第 1 层，None 表示所有层，手动折叠不改预设。"""
+        return self._display_depth
+
+    def _select_depth(self, depth: int | None) -> bool:
+        """校验并同步菜单勾选和标题提示，返回预设是否变化。重复选择时仍由各树重新展开。"""
+        if depth is not None and (type(depth) is not int or depth not in self._depth_actions):
+            raise ValueError(f"大纲显示层级必须为1～{len(self._depth_actions) - 1}的整数或 None")
+        changed = depth != self._display_depth
+        self._display_depth = depth
+        self.depth_action.setText("所有层" if depth is None else f"{depth}层")
+        self.depth_action.setToolTip(f"显示层级数：{self.depth_action.text()}")
+        self._depth_actions[depth].setChecked(True)
+        return changed
+
+    def close_popups(self) -> None:
+        """切换标签或释放页面时关闭本大纲的层级菜单，保留展开状态和选中项。"""
+        if self.depth_menu is not None:
+            self.depth_menu.close()
+
+    def set_outline_empty(self, empty: bool) -> None:
+        """切换大纲空提示，同时更新辅助说明，保留树模型和当前位置。"""
+        self.empty_label.setVisible(empty)
+        self.setAccessibleDescription(self.empty_label.text() if empty else "")
 
     def _refresh_accessible_rows(self) -> None:
         """收起分支后，让 Qt 按当前可见行重新建立辅助功能索引。
@@ -70,6 +138,12 @@ class SidebarTreeView(QTreeView):
             + scrollbar_styles(colors)
         )
         apply_ui_palette(self, colors)
+        if self.empty_label is not None:
+            self.empty_label.setStyleSheet(f"color: {colors.muted};")
+        if self.depth_menu is not None:
+            self.depth_action.setIcon(toolbar_icon("outline_depth", colors.muted, colors.muted, colors.text))
+            self.depth_menu.setStyleSheet(menu_styles(colors))
+            apply_ui_palette(self.depth_menu, colors)
         self.viewport().update()
         return True
 
@@ -152,3 +226,11 @@ class SidebarTreeView(QTreeView):
                         if rect.isValid():
                             self.viewport().update(QRect(0, rect.top(), self.viewport().width(), rect.height()))
         return super().viewportEvent(event)
+
+
+class SidebarTreeView(_SidebarTreeStyle, QTreeView):
+    """供思维导图大纲和收藏侧栏安装独立模型的树视图。"""
+
+
+class SidebarTreeWidget(_SidebarTreeStyle, QTreeWidget):
+    """供 Markdown 大纲按标题顺序维护条目的树控件，沿用相同的绘制和命中几何。"""

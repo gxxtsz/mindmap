@@ -33,7 +33,8 @@ def _finite_number(value):
 class PathNavigation(QWidget):
     """显示页面路径和当前页操作的固定高度导航栏。
 
-    返回和路径点击发送导航意图。空间不足时将祖先收起到菜单，每一级仍可跳转。
+    返回和上级路径点击发送导航意图。Markdown 末项只标识当前文档，普通祖先仍可从右键菜单跳转。
+    空间不足时将路径收起到菜单，每一级仍可跳转。
     收藏按钮在路径重排中复用，文档操作交给所属画布。
     """
 
@@ -48,6 +49,7 @@ class PathNavigation(QWidget):
         self.setFixedHeight(36)
         self.setMinimumWidth(0)
         self.entries, self.selection_count = [], 0
+        self._full_entries: tuple[PathEntry, ...] = ()
         self.page_kinds = {}
         self._signature = None
         self._colors = None
@@ -79,25 +81,33 @@ class PathNavigation(QWidget):
     @property
     def full_path(self):
         """完整页面路径不受省略布局影响，供提示、复制及无障碍描述使用。"""
-        return " › ".join(entry.text for entry in self.entries)
+        return " › ".join(entry.text for entry in self._full_entries)
 
     def set_path(self, entries, *, page_id=None, selection_count=0,
-                 page_kinds: Mapping[str | None, str] | None = None, reference_return=False):
+                 page_kinds: Mapping[str | None, str] | None = None, reference_return=False,
+                 full_entries: tuple[PathEntry, ...] | None = None):
         """同步页面根路径、类型图标和选择数量，不修改引擎路径对象。
 
-        page_kinds 将页面 ID 映射到 main、submap、detail、inspiration 或 graph，由导航层从文档查询。
-        省略时兼容旧调用：None 使用主导图图标，其余使用子导图图标。映射仅
-        用于显示，不参与路径文字、复制内容或跳转依据；类型变化同样触发重建。
+        entries 是参与布局和窄窗口折叠的路径项。full_entries 可额外保存普通祖先，
+        用于悬停提示、右键跳转、复制和辅助说明，省略时与 entries 一致。
+        Markdown 的完整路径保留所属节点与文档类型两项，可见末项只显示节点名，
+        不接收焦点或触发导航。左侧返回按钮和各级上级入口仍由宿主处理。
+        page_kinds 将页面 ID 映射到 main、submap、detail、inspiration、graph、markdown 或 extension。
+        省略时兼容旧调用，None 使用主导图图标，其余使用子导图图标。
+        类型变化会触发重建，不改变完整路径、复制内容或跳转目标。
         主导图通常不能返回；reference_return 为真时仍可回到发起引用的节点。
         宿主同步返回按钮的说明。仅在 GUI 线程调用，不提交内容或改变撤销历史。
         """
         entries = list(entries)
+        if full_entries is None:
+            full_entries = tuple(entries)
         kinds = {entry.page_id: (page_kinds or {}).get(
-            entry.page_id, "main" if entry.page_id is None else "submap") for entry in entries}
-        signature = (tuple(entries), tuple(kinds.items()), page_id, selection_count, reference_return)
+            entry.page_id, "main" if entry.page_id is None else "submap") for entry in full_entries}
+        signature = (tuple(entries), full_entries, tuple(kinds.items()), page_id, selection_count, reference_return)
         if signature == self._signature:
             return
         self._signature = signature
+        self._full_entries = full_entries
         self.entries, self.selection_count, self.page_kinds = entries, selection_count, kinds
         self.back_button.setEnabled(page_id is not None or reference_return)
         self.setToolTip(self.full_path)
@@ -157,9 +167,29 @@ class PathNavigation(QWidget):
             apply_ui_palette(menu, self._colors)
         return menu
 
+    def _is_markdown_path(self) -> bool:
+        """根据末项的页面类型识别文档页，避免用可改名的节点标题判断。"""
+        return bool(self.entries) and self.page_kinds[self.entries[-1].page_id] == "markdown"
+
+    def _add_path_actions(self, menu, entries):
+        """让右键菜单和窄窗口菜单按路径顺序定位，重名节点使用各自的页面和节点标识。"""
+        colors = self._colors or ui_colors(Theme())
+        for entry in entries:
+            action = menu.addAction(entry.text.replace("&", "&&"))
+            kind = self.page_kinds[entry.page_id]
+            action.setIcon(toolbar_icon(kind, colors.muted, colors.border, colors.accent))
+            if kind == "markdown":
+                # 极窄窗口会把当前文档一并收入菜单，仍然只作位置提示。
+                action.setEnabled(False)
+                continue
+            action.triggered.connect(lambda checked=False, item=entry:
+                                     self.navigate_requested.emit(item.page_id, item.node_id))
+
     def _context_menu(self, position):
         menu = self._menu()
         menu.addAction("复制完整路径", lambda: QApplication.clipboard().setText(self.full_path))
+        if self._is_markdown_path() and len(self._full_entries) > 2:
+            self._add_path_actions(menu.addMenu("转到上级节点"), self._full_entries[:-2])
         menu.exec(self.mapToGlobal(position))
         menu.deleteLater()
 
@@ -205,9 +235,15 @@ class PathNavigation(QWidget):
             keep_last = available >= narrow_path_width
             hidden = list(range(last if keep_last else last + 1))
             indices = [None, last] if keep_last else [None]
-        page_count = len(indices) - (1 if hidden else 0)
         page_budget = available - separator_space * (len(indices) - 1) - (menu_width if hidden else 0)
-        page_width = max(min_page_width, page_budget // max(1, page_count))
+        # 短标题只占实际宽度，剩余空间留给长标题，避免整行有空位时仍把文档名截断。
+        visible_widths = sorted(widths[i] for i in indices if i is not None)
+        page_width = min_page_width
+        for offset, width in enumerate(visible_widths):
+            page_width = max(min_page_width, page_budget // (len(visible_widths) - offset))
+            if width >= page_width:
+                break
+            page_budget -= width
         for offset, index in enumerate(indices):
             if offset:
                 separator = QLabel("›", self)
@@ -220,13 +256,7 @@ class PathNavigation(QWidget):
                 button.setAccessibleName("查看路径中的页面")
                 button.setToolTip(self.full_path if len(indices) == 1 else "查看路径中的其他页面")
                 menu = self._menu()
-                for hidden_index in hidden:
-                    entry = self.entries[hidden_index]
-                    action = menu.addAction(entry.text)
-                    kind = self.page_kinds[entry.page_id]
-                    action.setIcon(toolbar_icon(kind, colors.muted, colors.border, colors.accent))
-                    action.triggered.connect(lambda checked=False, item=entry:
-                                             self.navigate_requested.emit(item.page_id, item.node_id))
+                self._add_path_actions(menu, (self.entries[i] for i in hidden))
                 button.setMenu(menu)
                 button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
                 button.setFixedWidth(menu_width)
@@ -240,13 +270,20 @@ class PathNavigation(QWidget):
                 button.setIconSize(QSize(16, 16))
                 color = colors.accent if index == len(self.entries) - 1 else colors.muted
                 button.setIcon(toolbar_icon(kind, color, colors.border, colors.accent))
-                button.setText(metrics.elidedText(text, Qt.TextElideMode.ElideRight, width - 12 - icon_space))
+                label = metrics.elidedText(text, Qt.TextElideMode.ElideRight, width - 12 - icon_space)
+                button.setText(label.replace("&", "&&"))
                 button.setFixedWidth(width)
-                button.setToolTip(entry.text)
+                button.setToolTip(self.full_path if kind == "markdown" else entry.text)
                 button.setAccessibleName(entry.text)
                 button.setProperty("last", index == len(self.entries) - 1)
-                button.clicked.connect(lambda checked=False, item=entry:
-                                       self.navigate_requested.emit(item.page_id, item.node_id))
+                if kind == "markdown":
+                    # 保留当前项的蓝色图标和文字。由路径栏接收悬停、右键，点击不抢编辑器焦点。
+                    button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+                    button.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+                    button.setAccessibleDescription(self.full_path)
+                else:
+                    button.clicked.connect(lambda checked=False, item=entry:
+                                           self.navigate_requested.emit(item.page_id, item.node_id))
             self.row.addWidget(button)
             button.show()
         self.row.addStretch()
@@ -1054,6 +1091,16 @@ class PageNavigationMixin:
                 "submap": "返回所属子导图" if self.current_page_kind == "detail" else "返回上级导图",
                 "detail": "返回所属详情页", "graph": "返回图节点"}[parent_kind]
 
+    def navigation_page_entries(self, node_id: str | None = None) -> list[PathEntry]:
+        """按导图路径栏规则返回当前页或指定节点所属页的可点击路径。
+
+        仅保留各级页面入口和独立想法根，详情页附带类型后缀。节点文档可以
+        在返回的新列表末尾追加所属节点和文档，不改变画布的路径、选区或视口。
+        """
+        return [replace(entry, text=f"{entry.text} · 详情")
+                if self._book_document.page_kind(entry.page_id) == "detail" else entry
+                for entry in self._page_path_entries(node_id)]
+
     def _sync_navigation(self) -> None:
         """刷新树页和图页共用的路径项、回退链及按钮状态。
 
@@ -1064,9 +1111,7 @@ class PageNavigationMixin:
         if (not hasattr(self, "_document") or self._disposed
                 or getattr(self, "_applying_engine_event", False)):
             return
-        pages = [replace(entry, text=f"{entry.text} · 详情")
-                 if self._book_document.page_kind(entry.page_id) == "detail" else entry
-                 for entry in self._page_path_entries()]
+        pages = self.navigation_page_entries()
         # 上级子图转换后，本页可能仍存在而归属路径已经改变；刷新回退链，避免
         # 之后删除本页时继续返回已经失效的祖先页面。灵感区空态也保留有效回退点。
         self._page_chain = ([self.current_page_id] if self.current_page_kind == "inspiration"

@@ -191,6 +191,7 @@ def test_top_left_menu_contains_shared_settings_and_existing_options(window, qtb
                                for key in ("undo", "redo", "cut", "copy", "paste", "select_all")]
     assert [action.text() for action in edit_actions[6:]] == [
         "添加子节点", "添加同级节点", "编辑文字", "节点属性", "节点结构", "页面", "灵感", "图片", "添加图",
+        "新建 Markdown 文档",
     ]
 
     view = next(action.menu() for action in main.actions() if action.text() == "视图")

@@ -218,7 +218,8 @@ class MindMapDocumentHandle(QObject):
         self._preparing = True
         try:
             for view in views:
-                view.commit_input()
+                if not view.commit_input():
+                    return False
         finally:
             self._preparing = False
         return True

@@ -3,9 +3,10 @@ from pathlib import Path
 
 from mindmap_core.formats import create_default_format_registry
 from mindmap_core.layouts import create_default_layout_registry
+from mindmap_core.markdown import MARKDOWN_PAGE_TYPE
 from mindmap_desktop_api import OperationResult
 from mindmap_desktop_api.qt import CommandSpec, MenuContribution, MenuLocation, PanelSpec, StatusItemSpec
-from mindmap_qt_editor.node_pages import NodePageRegistry
+from mindmap_qt_editor.node_pages import NodePageRegistry, markdown_provider
 from mindmap_qt_editor.theme import UiColors
 from mindmap_qt_render import ensure_fonts
 from PySide6.QtCore import QEvent, QObject, QSignalBlocker, Qt, QTimer
@@ -34,11 +35,14 @@ class MindMapController(QObject):
         self._disposed = False
         self._restoring_recent_pages = True
         self._updating_preferences = False
+        self._return_panels = None
         self._operation_error_token = object()
         ensure_fonts()
         self.layout_registry = context.options.get("layout_registry") or create_default_layout_registry()
         self.format_registry = context.options.get("format_registry") or create_default_format_registry()
         self.page_registry = context.options.get("page_registry") or NodePageRegistry.discover()
+        if self.page_registry.get(MARKDOWN_PAGE_TYPE) is None:
+            self.page_registry.register(markdown_provider())
         for error in self.page_registry.errors:
             context.log(error, level="error")
         self.preferences = context.settings
@@ -77,9 +81,11 @@ class MindMapController(QObject):
             ("properties", "节点属性", self._properties_stack, "properties", "right_top", "Alt+2"),
             ("map_settings", "导图设置", self._settings_stack, "settings", "right_top", ""),
         ):
-            context.ui.register_panel(PanelSpec(identifier, title, lambda content=stack: content,
-                                                icon, position, shortcut, headers.get(identifier, ()),
-                                                identifier in ("recent_pages", "properties")))
+            action = context.ui.register_panel(PanelSpec(identifier, title, lambda content=stack: content,
+                                                        icon, position, shortcut, headers.get(identifier, ()),
+                                                        identifier in ("recent_pages", "properties")))
+            if identifier == "outline":
+                self._toggle_outline = action
         self.settings_action = context.commands.register(CommandSpec(
             "mindmap.settings", "导图设置", self.show_settings_panel, "Alt+3", "settings",
             enabled=lambda: self.active_session is not None and not self.active_session.pages.active
@@ -231,6 +237,8 @@ class MindMapController(QObject):
         if canvas.action("node_graph").isVisible():
             menu.addAction(canvas.action("node_graph"))
         pages = self.active_session.pages
+        if pages.markdown_action.isVisible():
+            menu.addAction(pages.markdown_action)
         if pages.menu_action.isVisible():
             pages.populate_menu(menu.addMenu("扩展详情"))
 
@@ -458,10 +466,14 @@ class MindMapController(QObject):
         后台标签发出变化时仍从活动面板读状态。只同步界面属性，不触发点击，
         使分屏各自保留模式并在激活时回显，收藏模式下层级入口随面板禁用。
         """
-        outline = self.panels.outline if self.panels else None
+        session = self.active_session
+        document_outline = session.pages.document_outline if session else None
+        outline = document_outline or (session.panels.outline if session else None)
+        # 文档与导图共用同一个标题栏按钮，菜单和层级由各自的树保存。收藏只适用于导图节点。
+        favorites = session.panels.outline.favorites_action if session and document_outline is None else None
         for action, source, label in (
             (self._depth_action, outline.depth_action if outline else None, "显示层级"),
-            (self._outline_mode_action, outline.favorites_action if outline else None, "全部大纲"),
+            (self._outline_mode_action, favorites, "全部大纲"),
         ):
             action.setVisible(source is not None)
             action.setEnabled(source is not None and source.isEnabled())
@@ -499,13 +511,40 @@ class MindMapController(QObject):
         self._new_inspiration_action.setIcon(source.icon() if source else QIcon())
 
 
+    def _switch_document_outline(self, show_document):
+        """进入文档时展示大纲，返回后恢复原来的侧栏，用户手动改选的面板优先。"""
+        ui = self.context.ui
+        if ui.restoring:
+            return
+        if show_document and self._return_panels is None and not ui.panel_visible("outline"):
+            previous = [key for key in ("favorites", "inspiration", "recent_pages") if ui.panel_visible(key)]
+            if ui.activate_panel("outline", focus=False):
+                self._return_panels = [key for key in previous if not ui.panel_visible(key)]
+        elif not show_document and self._return_panels is not None:
+            previous, self._return_panels = self._return_panels, None
+            if ui.panel_visible("outline"):
+                if self._toggle_outline is not None:
+                    self._toggle_outline.trigger()
+                for key in previous:
+                    ui.activate_panel(key, focus=False)
+
     def _bind_session(self, session):
         """切换活动会话的面板和状态栏，保留各会话的面板实例、选择和滚动位置。
 
         图页与专用详情页暂停树节点属性及导图设置。传入 None 时显示占位页并暂停
         依赖导图的面板，已有停靠偏好由宿主保留。
         """
-        self._outline_stack.setCurrentWidget(session.panels.outline) if session else self._outline_stack.setCurrentIndex(0)
+        if session:
+            # 暂时显示文档标题树，原大纲实例保留层级、收藏筛选、展开与滚动位置。
+            outline = session.pages.document_outline or session.panels.outline
+            if self._outline_stack.indexOf(outline) < 0:
+                self._outline_stack.addWidget(outline)
+                # 文档大纲进入侧栏时才挂接一次，后续激活同一标签直接复用。
+                if session.pages.document_outline is not None:
+                    outline.depth_action.changed.connect(self._sync_outline_actions)
+            self._outline_stack.setCurrentWidget(outline)
+        else:
+            self._outline_stack.setCurrentIndex(0)
         self._favorites_stack.setCurrentWidget(session.favorites) if session else self._favorites_stack.setCurrentIndex(0)
         self._inspiration_stack.setCurrentWidget(session.inspiration) if session else self._inspiration_stack.setCurrentIndex(0)
         self._recent_pages_stack.setCurrentWidget(session.recent_pages) if session else self._recent_pages_stack.setCurrentIndex(0)
@@ -524,10 +563,14 @@ class MindMapController(QObject):
                                                  session is None)
             self.context.ui.set_panels_suspended(("properties", "map_settings"),
                                                  canvas is None or canvas.graph is not None)
+            self._switch_document_outline(bool(session and session.pages.document_outline is not None))
 
 
     def _set_read_only(self, checked):
         if self.canvas and not self.active_session.document.git_busy:
+            if checked and not self.active_session.pages.flush_input():
+                self._sync_document()
+                return
             self.canvas.set_editable(not checked)
 
 

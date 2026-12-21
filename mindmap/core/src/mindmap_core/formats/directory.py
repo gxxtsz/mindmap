@@ -21,6 +21,7 @@ from mindmap_core import (
     SaveSnapshot,
     ValidatedDocument,
 )
+from mindmap_core.markdown import markdown_images
 from mindmap_core.models import node_asset_ids
 from mindmap_core.node_pages import GRAPH_PAGE_TYPE, graph_members
 
@@ -42,6 +43,7 @@ from .schema import SCHEMA_VERSION, _from_dict, _node_record
 
 _DIRECTORY_FORMAT = "mindmap-directory"
 _DIRECTORY_VERSION = 1
+_MARKDOWN_DIRECTORY_VERSION = 2
 _PAGE_GROUPS = ("submaps", "detail_pages")
 _FIXED_PAGES = ("pages/main.json", "pages/inspiration.json")
 _PageRecord = MindMapPage | InspirationArea | None
@@ -114,11 +116,18 @@ def _preserve_checkout_line_endings(
     return DirectoryVersion(tuple(entries))
 
 
+def _format_version(document: MindMapDocument) -> int:
+    """按实际引用选择最低目录版本，防止旧程序在编辑时误删仅由笔记引用的资源。"""
+    if document.assets and any(markdown_images(node) for node in document.nodes.values()):
+        return _MARKDOWN_DIRECTORY_VERSION
+    return _DIRECTORY_VERSION
+
+
 def _manifest_record(document: MindMapDocument, *, assets=None) -> dict:
     assets = document.assets if assets is None else assets
     return {
         "format": _DIRECTORY_FORMAT,
-        "schema_version": _DIRECTORY_VERSION,
+        "schema_version": _format_version(document),
         "root_id": document.root_id,
         "assets": [{"id": key, "media_type": asset.media_type, "path": f"assets/{key}"}
                    for key, asset in sorted(assets.items())],
@@ -169,7 +178,9 @@ def prepare_directory_update(
     removed = old_sources.keys() - sources.keys()
     removed.update(f"assets/{key}" for key in removed_assets)
     manifest = None
-    if (assets or removed_assets or document.root_id != saved.root_id
+    # 第一张或最后一张插图可与普通节点共享，资源集合不变时也必须更新清单。
+    if (assets or removed_assets or _format_version(document) != _format_version(saved)
+            or document.root_id != saved.root_id
             or document.layout != saved.layout or document.theme != saved.theme
             or document.metadata != saved.metadata or list(document.submaps) != list(saved.submaps)
             or list(document.detail_pages) != list(saved.detail_pages)):
@@ -229,8 +240,9 @@ def _decode(root: Path) -> tuple[ValidatedDocument, DirectoryVersion]:
     if (manifest.keys() != {"format", "schema_version", "root_id", "layout", "theme", "metadata",
                             "assets", *_PAGE_GROUPS}
             or manifest["format"] != _DIRECTORY_FORMAT or type(manifest["schema_version"]) is not int
-            or manifest["schema_version"] != _DIRECTORY_VERSION):
+            or manifest["schema_version"] not in (_DIRECTORY_VERSION, _MARKDOWN_DIRECTORY_VERSION)):
         raise MindMapError("导图目录清单的格式或版本无效")
+    stored_version = manifest["schema_version"]
     nodes = []
     membership = {}
 
@@ -275,6 +287,8 @@ def _decode(root: Path) -> tuple[ValidatedDocument, DirectoryVersion]:
     manifest.update(format="mindmap", schema_version=SCHEMA_VERSION, nodes=nodes, inspiration=inspiration)
     validation = _from_dict(manifest, resources=resources, with_validation=True)
     document = validation.document
+    if stored_version < _format_version(document):
+        raise MindMapError("含 Markdown 插图的导图需要目录版本 2")
     for name, (_, roots) in _page_sources(document).items():
         if membership[name] != sorted(node.id for node in _page_nodes(document, roots)):
             raise MindMapError(f"导图节点归属与页面内容不符：{name}")

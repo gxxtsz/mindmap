@@ -16,5 +16,9 @@ license-files = ["LICENSE"]
 requires = ["hatchling>=1.27,<2"]
 build-backend = "hatchling.build"
 
+[tool.hatch.build]
+artifacts = ["src/mindmap_qt_editor/markdown/static/**"]
+exclude = ["web/node_modules"]
+
 [tool.hatch.build.targets.wheel]
 packages = ["src/mindmap_qt_editor"]
