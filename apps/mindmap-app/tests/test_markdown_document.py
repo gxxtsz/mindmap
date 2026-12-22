@@ -3,61 +3,14 @@
 import json
 
 import pytest
-from mindmap_app.app import build_window
 from mindmap_core import MindMapError
 from mindmap_core.formats import load_directory
-from mindmap_qt_editor.markdown.editor import MarkdownPage
 from PySide6.QtCore import QBuffer, QEvent, QIODevice, QPoint, QSize, Qt, QTimer
 from PySide6.QtGui import QHoverEvent, QImage
 from PySide6.QtWidgets import QApplication, QMessageBox, QToolButton
 
-
-@pytest.fixture
-def window(qtbot, tmp_path):
-    result = build_window(storage_dir=tmp_path / "配置", restore=False)
-    qtbot.addWidget(result, before_close_func=lambda item: item.dispose())
-    result.resize(1240, 840)
-    result.show()
-    assert result.new_document(tmp_path / "主体")
-    yield result
-    # pytest-qt 关闭窗口后用 deleteLater 释放控件。离屏测试没有持续运行的
-    # 主事件循环，需在 QApplication 销毁前处理最后一批 WebEngine 页面。
-    QApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
-
-
-def script(qtbot, page, code):
-    results = []
-    page.web.page().runJavaScript(code, results.append)
-    qtbot.waitUntil(lambda: bool(results), timeout=5000)
-    return results[0]
-
-
-def opened(qtbot, window, view):
-    page = view.pages.page
-    assert isinstance(page, MarkdownPage), window.operation_log.plain_text()
-    qtbot.waitUntil(lambda: page.ready or "失败" in page.message.text(), timeout=10000)
-    assert page.ready, window.operation_log.plain_text()
-    return page
-
-
-def insert(qtbot, page, text):
-    assert script(qtbot, page, """
-        document.querySelector('.ProseMirror').focus();
-        document.execCommand('insertText', false, %s)
-    """ % json.dumps(text))
-
-
-def click_web_control(qtbot, page, selector):
-    """让 WebEngine 接收实际按下和抬起事件，验证鼠标操作时选区不会被按钮抢走。"""
-    point = script(qtbot, page, """
-        (() => {
-            const box = document.querySelector(%s)?.getBoundingClientRect()
-            return box?.width && JSON.stringify([box.x + box.width / 2, box.y + box.height / 2])
-        })()
-    """ % json.dumps(selector))
-    assert point, selector
-    x, y = json.loads(point)
-    qtbot.mouseClick(page.web.focusProxy(), Qt.MouseButton.LeftButton, pos=QPoint(round(x), round(y)))
+from .markdown_helpers import click_web_control, insert, opened, script
+from .markdown_helpers import window as window
 
 
 def test_markdown_toolbar_resize_and_readonly(window, qtbot):
@@ -735,7 +688,7 @@ def test_image_resource_roundtrip(window, qtbot, method):
     if method == "choose":
         script(qtbot, page, """document.querySelector('[data-top-bar-item="image"]').click()""")
         qtbot.waitUntil(lambda: script(qtbot, page, "!!document.querySelector('input[type=file]')"))
-    script(qtbot, page, """
+    loading = script(qtbot, page, """
         const dom = document.querySelector('.ProseMirror')
         dom.focus()
         const png = document.createElement('canvas')
@@ -754,8 +707,14 @@ def test_image_resource_roundtrip(window, qtbot, method):
                 ? new ClipboardEvent('paste', {...options, clipboardData: transfer})
                 : new DragEvent('drop', {...options, dataTransfer: transfer}))
         }
+        // 图片数据读取前，空行内只显示插图进度。
+        const hint = dom.querySelector('.crepe-placeholder .image-upload')
+        hint && getComputedStyle(hint.parentElement, '::before').content === 'none' && hint.textContent
     """ % method)
+    if method == "paste":
+        assert loading == "正在插入图片…"
     qtbot.waitUntil(lambda: bool(view.engine.document.assets), timeout=5000)
+    assert script(qtbot, page, "!document.querySelector('.image-upload')")
     assert view.document.save()
     saved = load_directory(view.document.path)
     data = saved.root.extension_pages["markdown"]["data"]

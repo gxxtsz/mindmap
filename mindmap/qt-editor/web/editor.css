@@ -17,7 +17,7 @@ body.dark { background: #1c1e22; }
   ::-webkit-scrollbar-thumb:hover { background-color: #73849db3; }
   ::-webkit-scrollbar-corner { background: transparent; }
 }
-.milkdown {
+.milkdown, #standby {
   --bar-height: 40px;
   --line: #dce3ed;
   --tool-ink: #42536b;
@@ -33,7 +33,7 @@ body.dark { background: #1c1e22; }
   --crepe-font-default: 'Segoe UI', 'Microsoft YaHei UI', sans-serif;
   --crepe-font-code: Consolas, 'Microsoft YaHei UI', monospace;
 }
-.dark .milkdown {
+.dark .milkdown, .dark #standby {
   --line: #3a434f;
   --tool-ink: #c7d2e3;
   --tool-active: #263f61;
@@ -79,7 +79,24 @@ body.dark { background: #1c1e22; }
 .milkdown .ProseMirror h6 { font-size: 1em; color: var(--tool-ink); }
 /* 虚拟光标是正文的第一个子元素，首个标题紧跟在它后面。 */
 .milkdown .ProseMirror > :nth-child(1 of :not(.prosemirror-virtual-cursor)) { margin-top: 0; }
-.readonly .milkdown .ProseMirror { min-height: 100vh; }
+.readonly:not(.standby) .milkdown .ProseMirror { min-height: 100vh; }
+.milkdown .crepe-placeholder:has(.image-upload)::before { content: none; }
+.milkdown .image-upload { color: var(--tool-ink); }
+#standby { display: none; }
+.standby #standby {
+  display: flex;
+  position: sticky;
+  top: 0;
+  z-index: 100;
+  height: var(--bar-height);
+  padding: 0 16px;
+  align-items: center;
+  box-sizing: border-box;
+  background: var(--crepe-color-surface);
+  color: var(--tool-ink);
+  border-block: 1px solid var(--line);
+  font: 13px var(--crepe-font-default);
+}
 
 /* 与 Crepe 隐藏段落操作柄的断点一致，分屏时收回两侧的预留空间。 */
 @media (max-width: 720px) {

@@ -5,6 +5,11 @@ import { Crepe } from '@milkdown/crepe'
 import { setCodeMirrorTheme } from '@milkdown/crepe/feature/code-mirror'
 import { editorViewCtx } from '@milkdown/kit/core'
 import { uploadConfig } from '@milkdown/kit/plugin/upload'
+import { Selection } from '@milkdown/kit/prose/state'
+import { installCodeBlock } from './code.js'
+import { installCursorScrolling, restoreTextRange, selectHeading, textRange, visibleTextRange } from './cursor.js'
+import { configureHistory, installHistory } from './history.js'
+import { imageUploadWidget, installImageClipboard } from './images.js'
 import { locale } from './locale.js'
 import { installTableLayout } from './table.js'
 import { installToolbarOverflow } from './toolbar.js'
@@ -50,10 +55,11 @@ async function start(host) {
     uploading++
     host.busy(composing, true)
     try {
-      const encoded = await new Promise((resolve, reject) => {
+      const encoded = await new Promise(resolve => {
         const reader = new FileReader()
         reader.onload = () => resolve(reader.result.split(',')[1])
-        reader.onerror = () => reject(new Error('无法读取图片'))
+        // 无法读取的文件和空图片都交给宿主校验，确保用户能收到错误提示。
+        reader.onerror = () => resolve('')
         reader.readAsDataURL(file)
       })
       const key = await new Promise(resolve => host.addImage(encoded, resolve))
@@ -83,9 +89,12 @@ async function start(host) {
     },
   })
 
+  crepe.editor.config(configureHistory)
   // 截图工具有时会同时提供 HTML 和原始图片，优先走资源上传以保留图片字节。
   crepe.editor.config(ctx => ctx.update(uploadConfig.key, config => ({
-    ...config, enableHtmlFileUploader: true,
+    ...config, enableHtmlFileUploader: true, uploadWidgetFactory: imageUploadWidget,
+    // 上传插件只在正常返回时清理占位。宿主已提示失败，返回空列表保留原文。
+    uploader: (...args) => config.uploader(...args).catch(() => []),
   })))
   // stateUpdated 在每次事务后同步触发。光标移动和宿主回显不生成新版本，
   // 防抖仅延迟序列化，保存或切页随时可以取得本次按键形成的最新文档。
@@ -98,8 +107,26 @@ async function start(host) {
   }))
   await crepe.create()
   const view = crepe.editor.ctx.get(editorViewCtx)
+  installCursorScrolling(view, toolbarHeight)
+  const reportHistory = installHistory(view, host, () => epoch, () => composing || uploading)
+  crepe.on(listener => listener.stateUpdated((_, state) => {
+    if (!applying) reportHistory(state)
+  }))
   const closeMenu = installToolbarOverflow(view)
+  installCodeBlock(crepe, view)
   installTableLayout(crepe, view, toolbarHeight)
+  installImageClipboard(crepe, view, host, imagePattern, active => {
+    uploading += active ? 1 : -1
+    host.busy(composing, uploading > 0)
+    if (!active) scheduleCommit()
+  })
+
+  // 只移动光标也要更新标签现场，但不生成撤销记录或序列化正文。
+  // 有内容改动时随同一份草稿提交通道上报，确保选区与正文版本匹配。
+  crepe.on(listener => listener.stateUpdated((_, state, previous) => {
+    if (!epoch || applying || state.doc !== previous.doc || state.selection.eq(previous.selection)) return
+    host.selection(epoch, sequence, ...textRange(state.selection))
+  }))
 
   function snapshot() {
     if (composing || view.composing || uploading) return JSON.stringify({ busy: true })
@@ -111,7 +138,7 @@ async function start(host) {
       }
     })
     return JSON.stringify({
-      epoch, sequence, scroll: Math.round(scrollY),
+      epoch, sequence, scroll: Math.round(scrollY), selection: visibleTextRange(view, toolbarHeight()),
       source: crepe.getMarkdown(), images: Array.from(images),
     })
   }
@@ -149,6 +176,7 @@ async function start(host) {
   }
 
   function toolbarHeight() {
+    if (document.body.classList.contains('standby')) return document.querySelector('#standby').offsetHeight
     const bar = document.querySelector('.milkdown-top-bar')
     return bar && getComputedStyle(bar).position === 'sticky' ? bar.offsetHeight : 0
   }
@@ -181,9 +209,18 @@ async function start(host) {
   }
 
   host.jump.connect(index => {
+    if (frame) {
+      cancelAnimationFrame(frame)
+      refreshOutline()
+    }
     if (index < 0 || index >= headings.length) return
     closeMenu()
     target = index
+    selectHeading(view, headings[index])
+    if (editable) {
+      view.focus()
+      host.headingSelected(epoch)
+    }
     scrollTo(0, scrollY + headingTop(index) - toolbarHeight() - 12)
     updatePosition()
   })
@@ -204,17 +241,58 @@ async function start(host) {
   }, true)
 
   document.addEventListener('keydown', event => {
+    // Crepe 把虚拟光标放在首段之前。浏览器的 Ctrl+Home 可能选中这个
+    // 不可编辑的元素，随后退回旧光标。仅接管正文，保留代码编辑器的键位。
+    if (editable && event.target === view.dom && event.key === 'Home' && event.ctrlKey &&
+        !event.shiftKey && !event.altKey && !event.isComposing) {
+      const start = Selection.findFrom(view.state.doc.resolve(0), 1, true)
+      if (start) {
+        event.preventDefault()
+        event.stopPropagation()
+        view.dispatch(view.state.tr.setSelection(start))
+        scrollTo(0, 0)
+      }
+      return
+    }
     if (event.ctrlKey && !event.shiftKey && event.key.toLowerCase() === 's') {
       event.preventDefault()
       if (!event.repeat) host.requestSave()
     }
   }, true)
 
-  function editMode(value) {
+  // 首次点击可能先于 Qt 完成旧分屏的草稿提交。记下点击时的正文坐标，
+  // 只在本页获得编辑权后定位，失焦或切换失败时不能沿用这次点击。
+  let clickPosition
+  view.dom.addEventListener('pointerdown', event => {
+    if (event.button !== 0 || !document.body.classList.contains('standby')) return
+    clickPosition = { left: event.clientX, top: event.clientY }
+  }, true)
+  window.addEventListener('blur', () => { clickPosition = null })
+  // 从标签名切回来时 Qt 的输入目标已是网页，正文可能还停在只读时的失焦状态。
+  // Qt 激活和 WebChannel 消息允许任一种先后顺序，不抢占页内其他输入框。
+  function focusDocument() {
+    if (epoch && editable && document.hasFocus() && document.activeElement === document.body) {
+      const top = toolbarHeight()
+      const [anchor, head] = visibleTextRange(view, top)
+      restoreTextRange(view, anchor, head, top)
+      view.focus()
+    }
+  }
+  window.addEventListener('focus', focusDocument)
+  function editMode(value, standby) {
     closeMenu()
     editable = value
     document.body.classList.toggle('readonly', !value)
+    document.body.classList.toggle('standby', standby)
     crepe.setReadonly(!value)
+    if (value && clickPosition && document.hasFocus()) {
+      const hit = view.posAtCoords(clickPosition)
+      if (hit) {
+        view.dispatch(view.state.tr.setSelection(Selection.near(view.state.doc.resolve(hit.pos))))
+        view.focus()
+      }
+    } else if (value) focusDocument()
+    if (!standby) clickPosition = null
   }
   // 切换主题只重配已挂载的代码块，无需重新加载文档或清空编辑历史。
   function theme(dark) {
@@ -223,7 +301,7 @@ async function start(host) {
   }
   host.editMode.connect(editMode)
   host.theme.connect(theme)
-  host.documentText.connect((version, source, scroll, writable, dark) => {
+  host.documentText.connect((version, source, scroll, dark, anchor, head) => {
     applying = true
     try {
       clearTimeout(timer)
@@ -232,13 +310,25 @@ async function start(host) {
       lastPosition = lastOutline = ''
       target = -1
       theme(dark)
-      editMode(writable)
+      closeMenu()
       crepe.setMarkdown(source, { addToHistory: false, origin: 'host' })
-      if (version === 1 && writable && document.hasFocus()) view.focus()
+      reportHistory(view.state)
       scrollTo(0, scroll)
+      // 后续同步由 Crepe 根据实际修改映射原选区，不能重放旧文档坐标。
+      let restored = false
+      if (version === 1) {
+        restored = restoreTextRange(view, anchor, head, toolbarHeight())
+        if (editable && document.hasFocus()) view.focus()
+      }
+      host.selection(epoch, sequence, ...textRange(view.state.selection))
       refreshOutline()
+      const initial = view.state.selection
       requestAnimationFrame(() => {
+        if (epoch !== version || sequence || target >= 0 || !initial.eq(view.state.selection)) return
         scrollTo(0, scroll)
+        // 窗口变窄或变高时同一段内容可能换行，原滚动量不再对应原光标。
+        // 只在离开时光标可见且选区仍有效时修正，纯阅读时保留原滚动位置。
+        if (restored) view.dispatch(view.state.tr.scrollIntoView())
         updatePosition()
       })
     } catch (error) {

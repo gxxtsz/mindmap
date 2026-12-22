@@ -161,12 +161,15 @@ class MindMapEditorView(QObject):
 
     @property
     def edit_actions(self):
+        if self.pages.page is not None and self.pages.page.history_actions is not None:
+            return self.pages.page.history_actions
         keys = ("undo", "redo") if self.pages.active else ("undo", "redo", "cut", "copy", "paste", "select_all")
         return {key: self.canvas.action(key) for key in keys}
 
     @property
     def toolbar_actions(self):
-        return [self.canvas.action("undo"), self.canvas.action("redo")]
+        actions = self.edit_actions
+        return [actions["undo"], actions["redo"]]
 
     def prepare_input(self):
         if self.is_composing:
@@ -195,7 +198,8 @@ class MindMapEditorView(QObject):
         """更新扩展详情依赖的侧栏及状态栏，后台视图不抢占活动界面。"""
         if self.owner.active is self:
             self.owner.window._bind_session(self)
-            self.owner.window.context.documents.sync(self)
+        # 后台分屏也有独立可见的标签栏，需要及时解除旧页面的动作绑定。
+        self.owner.window.context.documents.sync(self)
 
     def _canvas_page_changed(self, *_):
         """活动画布在树页和图页之间切换后，同步状态栏和依赖页面类型的侧栏。

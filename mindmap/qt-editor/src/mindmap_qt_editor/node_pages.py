@@ -5,9 +5,10 @@ from __future__ import annotations
 import json
 from collections.abc import Callable
 from copy import deepcopy
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from importlib.metadata import entry_points
 from typing import TYPE_CHECKING
+from weakref import WeakKeyDictionary
 
 from mindmap_core import Asset, MindMapError, PathEntry
 from mindmap_core.formats import validate_directory_capacity
@@ -36,6 +37,14 @@ if TYPE_CHECKING:
 _BUILTIN_PAGES = (GRAPH_PAGE_TYPE, MARKDOWN_PAGE_TYPE)
 
 
+@dataclass
+class _MarkdownClipboard:
+    """同一份导图各标签共享最近一次复制的选区图片。剪切后仍保留不可变资源引用。"""
+
+    token: str = ""
+    images: dict[str, Asset] = field(default_factory=dict)
+
+
 @dataclass(frozen=True)
 class MarkdownResources:
     """只给内置文档的能力。读取限于本页图片，写入一次提交源文和新增图片。
@@ -47,6 +56,7 @@ class MarkdownResources:
     image: Callable[[str], Asset]
     commit: Callable[[dict, list[Asset]], None]
     save: Callable[[], None]
+    clipboard: _MarkdownClipboard = field(default_factory=_MarkdownClipboard)
 
 
 @dataclass
@@ -72,6 +82,7 @@ class NodePageWidget(QWidget):
     """扩展页面的基础接口；内容、视口及编辑权限分别更新，禁止在刷新中写回。"""
 
     outline = None
+    history_actions = None
     is_composing = False
     pending = False
     uploading = False
@@ -121,6 +132,7 @@ class NodePageRegistry:
 
     def __init__(self, providers=()):
         self._providers: dict[str, NodePageProvider] = {}
+        self._clipboards = WeakKeyDictionary()
         self.errors: list[str] = []
         for provider in providers:
             self.register(provider)
@@ -475,7 +487,8 @@ class NodePageHost(QStackedWidget):
                 if self._active_tab and self._page_token is token and self._request_save:
                     self._request_save()
 
-            context.markdown = MarkdownResources(image, commit, save)
+            clipboard = self.registry._clipboards.setdefault(self.canvas.engine, _MarkdownClipboard())
+            context.markdown = MarkdownResources(image, commit, save, clipboard)
         page = None
         try:
             page = provider.factory(context, self.detail)
@@ -571,7 +584,9 @@ class NodePageHost(QStackedWidget):
         self.remove_button.setToolTip(label)
         self.remove_button.setAccessibleName(label)
         self.remove_button.setEnabled(editable)
-        if self._page is not None:
+        if self.document_outline is not None:
+            self._page.set_editable(editable, standby=self.canvas.editable and not self._active_tab)
+        elif self._page is not None:
             self._page.set_editable(editable)
 
     def _selection_changed(self, *_):
@@ -682,6 +697,8 @@ class NodePageHost(QStackedWidget):
         )
         if outline := self.document_outline:
             outline.set_tree_colors(outline_colors(colors))
+            for key, action in self._page.history_actions.items():
+                action.setIcon(toolbar_icon(key, colors.text, colors.muted, colors.accent))
         if self._page is not None:
             self._page.apply_theme()
 

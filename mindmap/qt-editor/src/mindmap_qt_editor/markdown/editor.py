@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 from pathlib import Path
 
 from mindmap_core import Asset, MindMapError
 from mindmap_qt_render.rendering import decode_image
 from PySide6.QtCore import QEventLoop, QObject, Qt, QTimer, QUrl, Signal, Slot
+from PySide6.QtGui import QAction
 from PySide6.QtWebChannel import QWebChannel
 from PySide6.QtWebEngineCore import QWebEnginePage, QWebEngineSettings
 from PySide6.QtWebEngineWidgets import QWebEngineView
@@ -37,8 +39,9 @@ class _Bridge(QObject):
     资源及上报滚动位置，但所有写入都需要当前标签持有编辑权。
     """
 
-    documentText = Signal(int, str, int, bool, bool)
-    editMode = Signal(bool)
+    documentText = Signal(int, str, int, bool, int, int)
+    editMode = Signal(bool, bool)
+    historyCommand = Signal(int, str)
     theme = Signal(bool)
     jump = Signal(int)
 
@@ -53,6 +56,7 @@ class _Bridge(QObject):
         if not page.closed:
             page.ready = True
             page.message.hide()
+            self.editMode.emit(page.editable, page.standby)
             page.send_document()
 
     @Slot(str)
@@ -66,6 +70,12 @@ class _Bridge(QObject):
         if self.page.accepts(epoch):
             self.page.outline.set_headings(json.loads(encoded))
 
+    @Slot(int)
+    def headingSelected(self, epoch):
+        """先让网页把选区移到目标标题，再交接焦点，避免首个按键落在旧选区。"""
+        if self.page.accepts(epoch) and self.page.editable and self.page.outline.hasFocus():
+            self.page.web.setFocus(Qt.FocusReason.OtherFocusReason)
+
     @Slot(int, int, int)
     def position(self, epoch, scroll, active):
         """同步本标签的滚动位置和可见章节，滚动不会产生导图编辑记录。"""
@@ -75,13 +85,27 @@ class _Bridge(QObject):
                 self.page.scroll = scroll
                 self.page.context.state_changed()
 
+    @Slot(int, int, int, int)
+    def selection(self, epoch, sequence, anchor, head):
+        """仅更新当前已提交正文的选区，尚未提交的正文会在草稿里携带对应位置。"""
+        if self.page.accepts(epoch) and self.page.sequence == sequence:
+            self.page.set_selection(anchor, head)
+
     @Slot(bool, bool)
     def busy(self, composing, uploading):
         """输入法候选、图片解码完成前，不允许切页或把未完成的正文标记为已保存。"""
         self.page.is_composing = composing
         self.page.uploading = uploading
         if not self.page.closed:
+            self.page.refresh_history()
             self.page.pending_changed.emit()
+
+    @Slot(int, bool, bool)
+    def historyState(self, epoch, can_undo, can_redo):
+        """只接受本次正文的历史状态，按钮和宿主菜单使用同一对动作。"""
+        if self.page.accepts(epoch):
+            self.page.history_available = (can_undo, can_redo)
+            self.page.refresh_history()
 
     @Slot(int, int)
     def dirty(self, epoch, sequence):
@@ -132,6 +156,44 @@ class _Bridge(QObject):
             page.context.report("文档中的图片资源不存在或无法读取")
             return ""
 
+    @Slot(str, "QStringList")
+    def copyImages(self, token, keys):
+        """只允许登记本页已获授权的图片。标识本身不授予读取其他节点的权限。"""
+        page = self.page
+        if page.closed or not token:
+            return
+        resources = page.context.markdown
+        try:
+            images = {key: page.images.get(key) or resources.image(key) for key in keys}
+        except (MindMapError, KeyError):
+            page.context.report("未能复制全部图片，请检查原文中的图片后重新复制。")
+            return
+        resources.clipboard.token = token
+        resources.clipboard.images = images
+
+    @Slot(str, "QStringList", result=bool)
+    def pasteImages(self, token, keys):
+        """先验证整段图文所需的资源，再允许网页一次插入。失败时保留原文和选区。"""
+        page = self.page
+        if page.closed or not page.editable:
+            return False
+        resources = page.context.markdown
+        clipboard = resources.clipboard
+        copied = clipboard.images if token and token == clipboard.token else {}
+        try:
+            images = {key: copied.get(key) or page.images.get(key) or resources.image(key) for key in keys}
+        except (MindMapError, KeyError):
+            page.context.report("粘贴已取消，图片不可用。请从同一导图的原文重新复制，或单独粘贴文字。")
+            return False
+        page.images.update(images)
+        return True
+
+    @Slot()
+    def imagePasteConflict(self):
+        """图片校验期间用户已移动或替换选区，保留最新编辑内容。"""
+        if not self.page.closed:
+            self.page.context.report("粘贴位置已改变，已保留当前内容。请重新定位后再次粘贴。")
+
 
 class MarkdownPage(NodePageWidget):
     """每个标签独立的网页、视口及大纲。业务内容经宿主事务同步给其他标签。"""
@@ -141,9 +203,18 @@ class MarkdownPage(NodePageWidget):
             raise MindMapError("缺少编辑器资源，请在 mindmap/qt-editor/web 中执行 npm ci 和 npm run build")
         super().__init__(parent)
         self.context = context
+        self.standby = False
+        self.history_available = (False, False)
+        self.history_actions = {}
+        for key, label in (("undo", "撤销"), ("redo", "重做")):
+            action = QAction(label, self)
+            action.setEnabled(False)
+            action.triggered.connect(lambda checked=False, command=key: self._history(command))
+            self.history_actions[key] = action
         self.ready = self.closed = self.editable = self.uploading = False
         self._writing = self._flushing = self._dark = False
         self.epoch = self.sequence = self.scroll = 0
+        self.selection = (-1, -1)
         self.images: dict[str, Asset] = {}
         self._data = None
         self.outline = MarkdownOutline(self)
@@ -182,6 +253,7 @@ class MarkdownPage(NodePageWidget):
     def fail(self, message):
         """保留上次成功提交的文档及待保存状态，向用户说明编辑器故障。"""
         self.ready = False
+        self.refresh_history()
         self.message.setText(message)
         self.message.show()
         self.context.report(message)
@@ -201,22 +273,45 @@ class MarkdownPage(NodePageWidget):
         if self._data == data:
             return
         self._data = data
-        if not self._writing and self.ready:
-            self.send_document()
+        if not self._writing:
+            self.selection = (-1, -1)
+            if self.ready:
+                self.send_document()
+
+    def set_selection(self, anchor, head):
+        """保留选区方向，光标移动只触发标签现场保存。"""
+        if self.selection != (anchor, head):
+            self.selection = (anchor, head)
+            self.context.state_changed()
 
     def send_document(self):
-        """开始新版本，连同该标签的阅读位置、主题和最终编辑权限一并下发。"""
+        """开始新版本，连同该标签的阅读位置和主题下发。编辑权独立于正文版本。"""
         self.epoch += 1
         self.sequence = 0
+        self.history_available = (False, False)
+        self.refresh_history()
         self.set_pending(False)
-        self.bridge.documentText.emit(self.epoch, self._data["source"], self.scroll, self.editable, self._dark)
+        self.bridge.documentText.emit(
+            self.epoch, self._data["source"], self.scroll, self._dark, *self.selection)
 
-    def set_editable(self, editable):
-        """只在编辑权变化时通知网页。即使页面正在初始化，首次载入也使用最新权限。"""
-        if editable != self.editable:
+    def refresh_history(self):
+        """历史耗尽时停止，不能回退到隐藏的画布历史。"""
+        enabled = self.ready and self.editable and not (self.closed or self.is_composing or self.uploading)
+        for action, available in zip(self.history_actions.values(), self.history_available, strict=True):
+            action.setEnabled(enabled and available)
+
+    def _history(self, command):
+        if not self.closed and self.history_actions[command].isEnabled():
+            self.bridge.historyCommand.emit(self.epoch, command)
+
+    def set_editable(self, editable, *, standby=False):
+        """区分只读文档和点击即可获得编辑权的非活动分屏。"""
+        if (editable, standby) != (self.editable, self.standby):
             self.editable = editable
+            self.standby = standby
+            self.refresh_history()
             if self.ready:
-                self.bridge.editMode.emit(editable)
+                self.bridge.editMode.emit(editable, standby)
 
     def apply_theme(self):
         """与宿主编辑区同步明暗主题，不重新装载文档。"""
@@ -237,10 +332,14 @@ class MarkdownPage(NodePageWidget):
                 return True
             self.scroll = draft["scroll"]
             if draft["sequence"] == self.sequence:
+                self.set_selection(*draft["selection"])
                 return True
             data = {"source": draft["source"], "images": draft["images"]}
             previous_images = set(self._data["images"])
-            new = [self.images[key] for key in data["images"] if key not in previous_images]
+            added = [key for key in data["images"] if key not in previous_images]
+            if any(key not in self.images for key in added):
+                raise MindMapError("找不到新插入的图片，请撤销插入或移除图片后重新复制。")
+            new = [self.images[key] for key in added]
             if data != self._data:
                 self._writing = True
                 try:
@@ -249,6 +348,7 @@ class MarkdownPage(NodePageWidget):
                 finally:
                     self._writing = False
             self.sequence = draft["sequence"]
+            self.set_selection(*draft["selection"])
             self.set_pending(False)
             return True
         except (TypeError, ValueError, MindMapError, KeyError) as error:
@@ -290,14 +390,27 @@ class MarkdownPage(NodePageWidget):
         finally:
             self._flushing = False
 
+    def _source_digest(self):
+        return hashlib.sha256(self._data["source"].encode()).hexdigest()
+
     def capture_state(self):
-        """保存本标签的阅读位置、大纲显示层级与手动展开状态，正文和图片仍由导图管理。"""
-        return {"scroll": self.scroll, **self.outline.capture_state()}
+        """保存标签视口，选区绑定正文摘要以免重开后套用旧选区。"""
+        state = {"scroll": self.scroll, **self.outline.capture_state()}
+        if self.selection != (-1, -1):
+            state["selection"] = list(self.selection)
+            state["selection_source"] = self._source_digest()
+        return state
 
     def restore_state(self, state):
         """兼容没有视口信息的旧会话，首次渲染后由网页自动限制滚动范围。"""
         if isinstance(state.get("scroll"), int):
             self.scroll = max(0, min(2**31 - 1, state["scroll"]))
+        self.selection = (-1, -1)
+        selection = state.get("selection")
+        if (isinstance(selection, list) and len(selection) == 2
+                and all(type(pos) is int and 0 <= pos < 2**31 for pos in selection)
+                and state.get("selection_source") == self._source_digest()):
+            self.selection = tuple(selection)
         self.outline.restore_state(state)
 
     def dispose(self):

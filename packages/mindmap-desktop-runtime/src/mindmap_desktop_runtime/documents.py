@@ -7,6 +7,7 @@ from pathlib import Path
 from mindmap_desktop_api import Disposable, OperationResult, SavePolicy, path_key
 from PySide6.QtCore import QObject, Signal
 from PySide6.QtWidgets import QLabel, QMessageBox, QWidget
+from shiboken6 import isValid
 
 from .ui.docking import DocumentSpec
 
@@ -21,6 +22,7 @@ class DocumentService(QObject):
         super().__init__(window)
         self.window = window
         self.views = {}
+        self._edit_sources = {}
         self._file_qualifiers = {}
         self.active_id = ""
         self._prepared = False
@@ -77,9 +79,6 @@ class DocumentService(QObject):
                 dispose_on_close=True, on_duplicate=lambda: bool(view.duplicate()),
                 on_open_directory=lambda: self.window.open_file_directory(view.id),
             ), group_id=target[0].group_id if target else "", index=anchor[1] + 1 if anchor else -1)
-            self.window.manager.set_document_actions(view.id, getattr(view, "toolbar_actions", ()))
-            for action in getattr(view, "edit_actions", {}).values():
-                action.changed.connect(self.window.edit_commands.refresh)
             self.sync(view)
             self.activate_view(view.id)
             if remember and view.document.path:
@@ -103,6 +102,7 @@ class DocumentService(QObject):
             self.window.manager.close_guard = guard
 
     def _closed(self, view_id):
+        self._edit_sources.pop(view_id, None)
         view = self.views.pop(view_id, None)
         if view is not None:
             view.dispose()
@@ -137,6 +137,20 @@ class DocumentService(QObject):
     def sync(self, view):
         if view.id not in self.views:
             return
+        # 同一标签可以换用不同编辑器。动作随页面切换，普通内容更新无须重接信号。
+        actions = tuple(getattr(view, "edit_actions", {}).values())
+        previous = self._edit_sources.get(view.id, ())
+        if previous != actions:
+            for action in previous:
+                if isValid(action):
+                    action.changed.disconnect(self.window.edit_commands.refresh)
+            for action in actions:
+                action.changed.connect(self.window.edit_commands.refresh)
+            self._edit_sources[view.id] = actions
+            self.window.edit_commands.refresh()
+        header = tuple(getattr(view, "toolbar_actions", ()))
+        if self.window.manager.documents[view.id].get("header_actions", ()) != header:
+            self.window.manager.set_document_actions(view.id, header)
         if not self._update_file_qualifiers():
             self._sync_tab(view)
         self.window.manager.schedule_save()
