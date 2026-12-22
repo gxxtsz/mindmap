@@ -20,6 +20,9 @@ from ..node_pages import NodePageContext, NodePageWidget
 from .outline import MarkdownOutline
 
 _INDEX = Path(__file__).parent / "static" / "index.html"
+# 与 web/main.js 同步。仅在通信接口不兼容时递增，与导图文件版本无关。
+_EDITOR_PROTOCOL = 1
+_STARTUP_TIMEOUT_MS = 15_000
 
 
 class _LocalPage(QWebEnginePage):
@@ -51,13 +54,23 @@ class _Bridge(QObject):
         self.page = page
 
     @Slot()
-    def ready(self):
-        """网页完成插件装配并连接信号后才下发正文，避免初始化空稿覆盖已有数据。"""
+    @Slot(int)
+    def ready(self, protocol: int = 0) -> None:
+        """网页接好首帧通知和草稿请求后，携带通信版本向宿主报到。
+
+        旧脚本仅调用无参 ready()，按版本 0 处理。校验通过前不授予编辑权，
+        不下发正文，也不要求网页回传草稿，确保版本不兼容时仍能返回和关闭。
+        """
         page = self.page
-        if not page.closed and not page._failed:
-            page.ready = True
-            self.editMode.emit(page.editable, page.standby)
-            page.send_document()
+        if page.closed or page._failed or page.ready:
+            return
+        if protocol != _EDITOR_PROTOCOL:
+            page.fail("Markdown 编辑器与程序版本不匹配。请返回导图，使用配套版本或重新构建编辑器。")
+            return
+        page._startup_timer.stop()
+        page.ready = True
+        self.editMode.emit(page.editable, page.standby)
+        page.send_document()
 
     @Slot(int)
     def rendered(self, epoch):
@@ -107,11 +120,12 @@ class _Bridge(QObject):
     @Slot(bool, bool)
     def busy(self, composing, uploading):
         """输入法候选、图片解码完成前，不允许切页或把未完成的正文标记为已保存。"""
+        if self.page.closed or not self.page.ready:
+            return
         self.page.is_composing = composing
         self.page.uploading = uploading
-        if not self.page.closed:
-            self.page.refresh_history()
-            self.page.pending_changed.emit()
+        self.page.refresh_history()
+        self.page.pending_changed.emit()
 
     @Slot(int, bool, bool)
     def historyState(self, epoch, can_undo, can_redo):
@@ -136,7 +150,8 @@ class _Bridge(QObject):
     @Slot()
     def requestSave(self):
         """退出通道回调后再请求宿主保存，避免在网页发起调用时同步等待同一网页。"""
-        QTimer.singleShot(0, self.page.context.markdown.save)
+        if not self.page.closed and self.page.ready:
+            QTimer.singleShot(0, self.page.context.markdown.save)
 
     @Slot(str, result=str)
     def addImage(self, encoded):
@@ -258,7 +273,17 @@ class MarkdownPage(NodePageWidget):
         page.setWebChannel(self.channel)
         self.web.loadFinished.connect(self._loaded)
         self.web.renderProcessTerminated.connect(self._terminated)
+        # 本地 HTML 加载成功并不代表脚本已经执行。超时只约束首次握手，
+        # 不给大文档渲染或已经允许用户输入的编辑会话设置截止时间。
+        self._startup_timer = QTimer(self)
+        self._startup_timer.setSingleShot(True)
+        self._startup_timer.timeout.connect(self._startup_timeout)
+        self._startup_timer.start(_STARTUP_TIMEOUT_MS)
         self.web.load(QUrl.fromLocalFile(str(_INDEX)))
+
+    def _startup_timeout(self):
+        if not self.ready:
+            self.fail("Markdown 编辑器启动超时，请返回导图后重试。")
 
     def _loaded(self, ok):
         if not ok and not self.closed:
@@ -272,8 +297,10 @@ class MarkdownPage(NodePageWidget):
         """保留上次成功提交的文档及待保存状态，向用户说明编辑器故障。"""
         if self.closed or self._failed:
             return
+        self._startup_timer.stop()
         self._failed = True
         self.ready = False
+        self.web.setEnabled(False)
         self.refresh_history()
         self.message.setText(message)
         self.message.show()
@@ -343,13 +370,18 @@ class MarkdownPage(NodePageWidget):
         if self.ready:
             self.bridge.theme.emit(self._dark)
 
+    def _reject_input(self, message: str) -> bool:
+        """让直接保存和画布导航显示同一失败原因，避免被默认的输入法提示覆盖。"""
+        self.input_error = message
+        self.context.report(message)
+        return False
+
     def commit(self, payload) -> bool:
         """将同一次编辑产生的源码和图片写为一笔历史。失败时保留草稿及暂存图片供重试。"""
         try:
             draft = json.loads(payload)
             if draft.get("busy") or self.is_composing or self.uploading:
-                self.context.report("请先完成输入或等待图片插入")
-                return False
+                return self._reject_input("请先完成输入或等待图片插入")
             if not self.accepts(draft["epoch"]) or not self.editable:
                 return False
             if draft["sequence"] < self.sequence:
@@ -377,8 +409,7 @@ class MarkdownPage(NodePageWidget):
             return True
         except (TypeError, ValueError, MindMapError, KeyError) as error:
             self.set_pending(True)
-            self.context.report(f"Markdown 文档提交失败，{error}")
-            return False
+            return self._reject_input(f"Markdown 文档提交失败，{error}")
 
     def flush_input(self) -> bool:
         """在保存、关页和转交编辑权前取回最新事务，包括尚未来得及发送 dirty 的按键。
@@ -386,10 +417,13 @@ class MarkdownPage(NodePageWidget):
         网页在独立进程运行。只等待一次读取且排除新的用户操作，超时或仍在组合输入
         时返回失败，禁止将空值误当成空文档。迟到回调不会自行写入导图。
         """
+        self.input_error = None
         if self.closed or not self.editable or not self.ready:
-            return not self.pending
+            if self.pending:
+                return self._reject_input("Markdown 文档仍有未提交的修改，已保留当前页面")
+            return True
         if self._receive is not None or self._writing:
-            return False
+            return self._reject_input("正在提交 Markdown 草稿，请稍后重试")
         try:
             result = []
             loop = QEventLoop()
@@ -409,9 +443,11 @@ class MarkdownPage(NodePageWidget):
                 loop.exec(QEventLoop.ProcessEventsFlag.ExcludeUserInputEvents)
             timer.stop()
             if not result or not result[0]:
-                self.context.report("暂时无法读取 Markdown 草稿，已保留当前页面，请稍后重试")
-                return False
-            return self.commit(result[0])
+                return self._reject_input("暂时无法读取 Markdown 草稿，已保留当前页面，请稍后重试")
+            committed = self.commit(result[0])
+            if not committed and self.input_error is None:
+                return self._reject_input("Markdown 文档已更新，请重新确认草稿")
+            return committed
         finally:
             self._receive = None
 
@@ -439,9 +475,11 @@ class MarkdownPage(NodePageWidget):
         self.outline.restore_state(state)
 
     def dispose(self):
-        """切断通道并撤销大纲在宿主侧栏中的挂接，忽略销毁期间的剩余回调。"""
+        """先拒绝迟到回调，再由网页随控件一起释放通信通道和大纲。"""
         self.closed = True
+        self._startup_timer.stop()
         self.outline.close_popups()
-        self.web.page().setWebChannel(None)
+        # 通道以 QWebEnginePage 为父对象。启动超时或快速切页时，渲染进程
+        # 可能仍在连接通道，此时主动解绑会与初始化交错，交由父对象统一销毁。
         self.images.clear()
         self.outline.deleteLater()

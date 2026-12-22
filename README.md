@@ -189,14 +189,15 @@ uv build --all-packages
 
 ### Windows 单文件 EXE
 
-在 Windows x64 上安装 `uv` 和 Node.js，按「启动」一节构建编辑器后，在仓库根目录的 PowerShell 中运行以下命令。`uv` 使用 Python 3.12 x64 和锁定的依赖，在独立环境中构建。PyInstaller 会将 Qt WebEngine 和本地前端资源打入程序。使用成品时无需安装 Node.js 或联网加载编辑器。
+在 Windows x64 上安装 `uv` 和 Node.js，在仓库根目录的 PowerShell 中运行以下命令。首次打包或前端依赖变化后需执行第一行安装依赖。每次打包都会重新编译当前检出的 Markdown 编辑器，编译失败时停止打包，避免沿用其他版本留下的脚本。
 
 ```powershell
+npm --prefix mindmap/qt-editor/web ci
 uv run --isolated --locked --python 3.12 --all-packages --no-default-groups --group windows-exe `
   python -m PyInstaller --noconfirm --workpath build/windows --distpath dist/windows mindmap.spec
 ```
 
-成品为 `dist/windows/MindMap.exe`。可将这一个文件复制到其他 Windows x64 电脑后双击使用。程序将运行依赖解压到系统临时目录，设置仍保存在系统配置目录下的 `mindmap` 中。使用 Git 同步功能时，目标电脑需另行安装 Git。
+成品为 `dist/windows/MindMap.exe`。可将这一个文件复制到其他 Windows x64 电脑后双击使用。程序内置 Qt WebEngine 和编辑器资源，使用时无需安装 Node.js 或联网加载编辑器。程序将运行依赖解压到系统临时目录，设置仍保存在系统配置目录下的 `mindmap` 中。使用 Git 同步功能时，目标电脑需另行安装 Git。
 
 ## 开发说明
 

@@ -4,6 +4,7 @@ import json
 
 import pytest
 from mindmap_core.formats import load_directory
+from mindmap_qt_editor.markdown import editor
 from PySide6.QtCore import Qt
 
 from .markdown_helpers import opened, script
@@ -52,6 +53,80 @@ def test_failed_load_ignores_late_notifications_and_allows_reopen(window, qtbot)
     view.pages.open_markdown(root)
     restored = opened(qtbot, window, view)
     assert script(qtbot, restored, "document.querySelector('h1').textContent") == "保留原稿"
+
+
+@pytest.mark.parametrize(("startup", "reason"), [
+    ("host.ready()", "版本不匹配"),
+    ("host.ready(999)", "版本不匹配"),
+    ("", "启动超时"),
+])
+def test_incompatible_or_silent_editor_allows_navigation_and_exit(
+    window, qtbot, monkeypatch, tmp_path, startup, reason,
+):
+    """还原旧脚本的无参通知，以及 HTML 加载成功后脚本未启动的情况。"""
+    index = tmp_path / "index.html"
+    index.write_text(f"""
+        <script src="qrc:///qtwebchannel/qwebchannel.js"></script>
+        <script>
+        new QWebChannel(qt.webChannelTransport, channel => {{
+            const host = channel.objects.host
+            {startup}
+        }})
+        </script>
+    """, encoding="utf-8")
+    monkeypatch.setattr(editor, "_INDEX", index)
+    if not startup:
+        monkeypatch.setattr(editor, "_STARTUP_TIMEOUT_MS", 100)
+    view = window.documents.active
+    engine = view.engine
+    root = engine.root_id
+    path = view.document.path
+    submap = engine.create_submap(engine.add_child(root, "收藏的导图"))
+    view.canvas.set_submap_favorite(submap, True)
+    data = {"source": "# 保留原稿", "images": []}
+    engine.set_markdown_document(root, data)
+    assert view.document.save()
+    requests = []
+
+    def open_failed_page():
+        view.pages.open_markdown(root)
+        page = view.pages.page
+        page.bridge.requestSnapshot.connect(lambda *args: requests.append(args))
+        qtbot.waitUntil(lambda: reason in page.message.text(), timeout=5000)
+        page.bridge.ready(editor._EDITOR_PROTOCOL)
+        page.bridge.busy(True, True)
+        assert not page.ready and page.epoch == 0 and page.message.isVisible()
+        assert not page.is_composing and not page.uploading and not page.web.isEnabled()
+
+    open_failed_page()
+    view.favorites.navigate_requested.emit(submap)
+    assert view.current_page_key() == (submap, None)
+    open_failed_page()
+    assert window.close()
+    assert not requests
+    assert load_directory(path).root.extension_pages["markdown"]["data"] == data
+
+
+def test_failed_snapshot_reports_the_reason_and_preserves_input(window, qtbot):
+    """正常握手后仍须保护最后一次按键。失败提示应保留取稿原因，重试后才能退出。"""
+    view = window.documents.active
+    root = view.engine.root_id
+    path = view.document.path
+    view.pages.open_page(root, "markdown", create=True)
+    page = opened(qtbot, window, view)
+
+    def refuse(request, *_):
+        page.bridge.snapshotReady(request, "")
+
+    page.bridge.requestSnapshot.connect(refuse)
+    qtbot.keyClick(window.windowHandle(), Qt.Key.Key_X)
+    view.pages.navigation.navigate_requested.emit(None, root)
+    assert view.pages.page is page and not page.is_composing
+    assert "无法读取 Markdown 草稿" in window.status.currentMessage()
+    assert not window.close()
+    page.bridge.requestSnapshot.disconnect(refuse)
+    assert window.close()
+    assert load_directory(path).root.extension_pages["markdown"]["data"]["source"].strip() == "x"
 
 
 def test_snapshot_only_omits_confirmed_content(window, qtbot, monkeypatch):

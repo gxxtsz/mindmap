@@ -15,6 +15,9 @@ import { installTableLayout } from './table.js'
 import { installToolbarOverflow } from './toolbar.js'
 
 const assetPrefix = 'mindmap-asset:'
+// 与 markdown/editor.py 的 _EDITOR_PROTOCOL 一致。版本 1 支持首帧通知、
+// 按版本取稿和选区恢复。仅在下方全部信号已连接后声明就绪。
+const editorProtocol = 1
 const imagePattern = /^mindmap-asset:([a-f0-9]{64})$/
 
 // 复用 Crepe 已经加载的语言解析器，只调整浅底上的高亮颜色。
@@ -374,5 +377,5 @@ async function start(host) {
     }
   })
   window.mindmap = { snapshot }
-  host.ready()
+  host.ready(editorProtocol)
 }

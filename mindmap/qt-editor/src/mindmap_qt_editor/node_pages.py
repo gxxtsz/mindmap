@@ -86,10 +86,15 @@ class NodePageWidget(QWidget):
     is_composing = False
     pending = False
     uploading = False
+    input_error: str | None = None
     pending_changed = Signal()
 
     def flush_input(self) -> bool:
-        """同步提交尚未送达导图的输入。返回 False 时宿主保留页面、焦点和草稿。"""
+        """同步提交尚未送达导图的输入。返回 False 时宿主保留页面、焦点和草稿。
+
+        页面可在 input_error 中提供本次拒绝的原因，下一次取稿前应清空旧原因。
+        未提供时由画布显示默认提示。
+        """
         return True
 
     def set_data(self, data: dict) -> None:
@@ -260,7 +265,8 @@ class NodePageHost(QStackedWidget):
         self.markdown_action = canvas.register_action(
             "markdown_document", "新建 Markdown 文档",
             lambda view: self.open_page(view.current_node_id(), MARKDOWN_PAGE_TYPE, create=True), mutating=False)
-        self._unregister_guard = canvas.register_navigation_guard(self.flush_input)
+        self._unregister_guard = canvas.register_navigation_guard(
+            self.flush_input, rejection_message=lambda: self._page.input_error if self._page else None)
         canvas.document_changed.connect(self._sync)
         canvas.selection_changed.connect(self._selection_changed)
         canvas.page_changed.connect(self._canvas_navigated)

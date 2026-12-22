@@ -1,6 +1,6 @@
 """页面路径控件与视图快照；所有导航均独立于内容事务和文件保存。"""
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 from math import isfinite
 from typing import Literal
@@ -318,6 +318,17 @@ class _ReferenceOrigin:
     inspiration_root_id: str | None
 
 
+@dataclass(eq=False)
+class _NavigationGuard:
+    """保留原有布尔检查约定，每次注册独立持有本次检查的失败原因。"""
+
+    check: Callable[[], bool]
+    rejection_message: Callable[[], str | None] | None
+
+    def __call__(self) -> bool:
+        return self.check()
+
+
 class PageNavigationMixin:
     """画布内部页面协调器；文件引擎始终保持同一个实例和统一历史。"""
 
@@ -513,20 +524,31 @@ class PageNavigationMixin:
                 self.view._hidden_center = QPointF(center)
             self._schedule_view_reset()
 
-    def register_navigation_guard(self, callback):
-        """面板注册切页前的输入检查；返回 False 时保留原页，返回取消注册函数。"""
-        self._navigation_guards.append(callback)
+    def register_navigation_guard(
+        self, callback: Callable[[], bool], *, rejection_message: Callable[[], str | None] | None = None,
+    ) -> Callable[[], None]:
+        """注册切页前的同步输入检查，返回只解除本次注册的函数。
+
+        callback 返回 False 时保留原页。此时才调用可选的 rejection_message
+        读取本次失败原因，不应再次提交草稿。未提供或返回空值时沿用候选输入提示。
+        """
+        guard = _NavigationGuard(callback, rejection_message)
+        self._navigation_guards.append(guard)
 
         def remove():
-            if callback in self._navigation_guards:
-                self._navigation_guards.remove(callback)
+            if guard in self._navigation_guards:
+                self._navigation_guards.remove(guard)
 
         return remove
 
     def _prepare_page_navigation(self, composing_message: str = "请先完成输入法候选，再切换导图页面"):
         """检查输入法候选并提交有效的面板与正文草稿，供切页和节点操作共用。"""
-        if self.is_composing or not all(guard() for guard in tuple(self._navigation_guards)):
+        if self.is_composing:
             raise MindMapError(composing_message)
+        for guard in tuple(self._navigation_guards):
+            if not guard():
+                reason = guard.rejection_message() if guard.rejection_message else None
+                raise MindMapError(reason or composing_message)
         self.edits_flush_requested.emit()
         self.finish_edit(commit=True)
 

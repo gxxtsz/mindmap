@@ -32,6 +32,8 @@ uv build --package mindmap-qt-editor
 
 前端使用 `@milkdown/crepe` 和 `@milkdown/kit`，依赖由 `web/package-lock.json` 锁定。构建产物置于 `src/mindmap_qt_editor/markdown/static/`，随安装包分发。编辑器首次打开时加载 Qt WebEngine，通过 Qt WebChannel 接收正文、上传图片和同步标题树。内置网页只能访问当前文档的图片资源。
 
+网页完成初始化后，通过 `ready(通信版本)` 确认支持首帧通知和草稿读取。接口发生不兼容变更时，同时更新 `web/main.js` 的 `editorProtocol` 和 `markdown/editor.py` 的 `_EDITOR_PROTOCOL`。旧版无参通知、版本不匹配或启动后 15 秒内未收到通知时，宿主保留原文并允许返回或关闭。通信版本与导图文件格式无关。确认版本后，正文渲染和正常编辑不受启动超时限制。
+
 宿主将 `markdown_provider()` 注册到窗口级 `NodePageRegistry`，通过 `NodePageHost.document_outline` 取得当前文档的原生标题树。切页、切换编辑权、保存或关闭前调用 `flush_input()`。返回 `False` 时应保留当前页面及草稿。分屏切换时先提交原标签，再通过 `set_active_tab()` 移交编辑权。
 
 ## 嵌入画布
@@ -242,7 +244,7 @@ finally:
 
 - 页面切换前通过 `edits_flush_requested` 提交有效草稿。
 
-- 外部面板可调用 `register_navigation_guard(callback)` 注册候选输入检查，回调返回 `False` 时保持原页；返回的函数用于取消注册，`MindMapPanels` 已自动接入此能力。
+- 外部面板可调用 `register_navigation_guard(callback, rejection_message=...)` 注册输入检查。检查返回 `False` 时保持原页，可选的无参回调 `rejection_message` 负责提供此次拒绝的提示文字，省略时沿用输入法候选提示。注册返回的函数用于取消本次注册，`MindMapPanels` 已自动接入此能力。
 
 - 导航缓存不修改节点内容、折叠状态或撤销历史，关闭画布后释放。
 
