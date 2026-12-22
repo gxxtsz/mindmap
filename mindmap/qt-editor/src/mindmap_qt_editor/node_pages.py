@@ -13,7 +13,8 @@ from mindmap_core import Asset, MindMapError, PathEntry
 from mindmap_core.formats import validate_directory_capacity
 from mindmap_core.markdown import MARKDOWN_PAGE_TYPE, MARKDOWN_VERSION, empty_markdown
 from mindmap_core.node_pages import GRAPH_PAGE_TYPE, extension_page_id, parse_extension_page_id
-from PySide6.QtCore import Signal
+from PySide6.QtCore import QSize, Qt, Signal
+from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
@@ -26,6 +27,7 @@ from PySide6.QtWidgets import (
 )
 
 from .canvas.navigation import PathNavigation
+from .icons import toolbar_icon
 from .theme import outline_colors
 
 if TYPE_CHECKING:
@@ -221,12 +223,16 @@ class NodePageHost(QStackedWidget):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
         header = QHBoxLayout()
+        header.setContentsMargins(0, 0, 6, 0)
         self.navigation = PathNavigation(self.detail)
         self.navigation.back_requested.connect(self.close_page)
         self.navigation.navigate_requested.connect(self._navigate)
         header.addWidget(self.navigation, 1)
         self.remove_button = QToolButton(self.detail)
-        self.remove_button.setText("删除此详情页…")
+        self.remove_button.setAutoRaise(True)
+        self.remove_button.setFixedSize(28, 28)
+        self.remove_button.setIconSize(QSize(16, 16))
+        self.remove_button.setFocusPolicy(Qt.FocusPolicy.TabFocus)
         self.remove_button.clicked.connect(self._confirm_remove)
         header.addWidget(self.remove_button)
         layout.addLayout(header)
@@ -561,7 +567,9 @@ class NodePageHost(QStackedWidget):
         self.markdown_action.setEnabled(available and not self.canvas.is_editing and (exists or self.canvas.editable))
         markdown = self.active and self._target[1] == MARKDOWN_PAGE_TYPE
         editable = self.canvas.editable and (not markdown or self._active_tab)
-        self.remove_button.setText("删除文档…" if markdown else "删除此详情页…")
+        label = "删除文档…" if markdown else "删除此详情页…"
+        self.remove_button.setToolTip(label)
+        self.remove_button.setAccessibleName(label)
         self.remove_button.setEnabled(editable)
         if self._page is not None:
             self._page.set_editable(editable)
@@ -660,9 +668,18 @@ class NodePageHost(QStackedWidget):
                 pass
 
     def refresh_theme(self) -> None:
-        """让导航与文档大纲跟随宿主色板，切换主题时保留大纲的展开、选择和滚动状态。"""
+        """让路径栏、删除按钮与文档大纲跟随宿主色板，保留大纲的展开、选择和滚动状态。"""
         colors = self.canvas.ui_colors
         self.navigation.set_ui_colors(colors)
+        self.remove_button.setIcon(toolbar_icon("clear", colors.muted, colors.border, colors.error))
+        hover = QColor(colors.error)
+        hover.setAlphaF(0.10)
+        self.remove_button.setStyleSheet(
+            "QToolButton { background:transparent; border:1px solid transparent; border-radius:5px; padding:0; }"
+            "QToolButton:enabled:hover, QToolButton:enabled:focus {"
+            f"background:{hover.name(QColor.NameFormat.HexArgb)}; }}"
+            f"QToolButton:enabled:focus, QToolButton:enabled:pressed {{ border-color:{colors.error}; }}"
+        )
         if outline := self.document_outline:
             outline.set_tree_colors(outline_colors(colors))
         if self._page is not None:

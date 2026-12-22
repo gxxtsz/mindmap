@@ -7,9 +7,9 @@ from mindmap_app.app import build_window
 from mindmap_core import MindMapError
 from mindmap_core.formats import load_directory
 from mindmap_qt_editor.markdown.editor import MarkdownPage
-from PySide6.QtCore import QBuffer, QEvent, QIODevice, QPoint, Qt, QTimer
+from PySide6.QtCore import QBuffer, QEvent, QIODevice, QPoint, QSize, Qt, QTimer
 from PySide6.QtGui import QHoverEvent, QImage
-from PySide6.QtWidgets import QApplication, QToolButton
+from PySide6.QtWidgets import QApplication, QMessageBox, QToolButton
 
 
 @pytest.fixture
@@ -310,6 +310,48 @@ def test_create_edit_save_and_return(window, qtbot):
     assert view.canvas.node_items[view.engine.root_id].markdown_control.can_activate()
 
 
+def test_document_remove_button_follows_page_and_confirms_deletion(window, qtbot, monkeypatch):
+    """共用的图标按钮随页面切换提示，取消不离开，确认只删除当前文档且可以撤销。"""
+    view = window.documents.active
+    pages, engine = view.pages, view.engine
+    node = engine.root_id
+    engine.set_extension_page(node, "future", {"内容": "保留"})
+    assert pages.open_page(node, "markdown", create=True)
+    page = opened(qtbot, window, view)
+    button = pages.remove_button
+    assert button.isVisible() and not button.text() and not button.icon().isNull()
+    assert button.toolTip() == button.accessibleName() == "删除文档…"
+    assert button.size() == QSize(28, 28) and button.iconSize() == QSize(16, 16)
+    assert button.focusPolicy() == Qt.FocusPolicy.TabFocus
+    icon_key = button.icon().cacheKey()
+    window.manager.set_theme("dark")
+    assert button.icon().cacheKey() != icon_key
+
+    prompts = []
+    answers = iter([QMessageBox.StandardButton.No, QMessageBox.StandardButton.Yes, QMessageBox.StandardButton.No])
+
+    def confirm(parent, title, message):
+        prompts.append(message)
+        return next(answers)
+
+    monkeypatch.setattr(QMessageBox, "question", confirm)
+    insert(qtbot, page, "需要保留的正文")
+    qtbot.mouseClick(button, Qt.MouseButton.LeftButton)
+    assert pages.page is page and len(prompts) == 1 and "Markdown 文档" in prompts[0]
+    assert "需要保留的正文" in engine.extension_page(node, "markdown")["data"]["source"]
+    button.setFocus(Qt.FocusReason.TabFocusReason)
+    qtbot.keyClick(button, Qt.Key.Key_Space)
+    assert not pages.active and engine.extension_page(node, "markdown") is None
+    assert engine.extension_page(node, "future")["data"] == {"内容": "保留"}
+    engine.undo()
+    assert "需要保留的正文" in engine.extension_page(node, "markdown")["data"]["source"]
+
+    assert pages.open_page(node, "future")
+    assert button.toolTip() == button.accessibleName() == "删除此详情页…"
+    qtbot.mouseClick(button, Qt.MouseButton.LeftButton)
+    assert pages.active and "扩展详情页" in prompts[-1]
+
+
 def test_document_path_keeps_canvas_pages_and_owner(window, qtbot, monkeypatch):
     """三级子导图仍能逐级跳转，最后一项仅用文档图标和节点名标记当前页。"""
     view = window.documents.active
@@ -494,7 +536,10 @@ def test_toolbar_history_commits_first_and_failed_flush_keeps_draft(window, qtbo
 
     with monkeypatch.context() as patch:
         patch.setattr(view.engine, "set_markdown_document", fail)
+        patch.setattr(QMessageBox, "question", lambda *_: pytest.fail("草稿提交失败时不应询问删除"))
         insert(qtbot, page, "保留草稿")
+        qtbot.mouseClick(view.pages.remove_button, Qt.MouseButton.LeftButton)
+        assert view.pages.page is page and page.pending
         qtbot.mouseClick(view.pages.navigation.back_button, Qt.MouseButton.LeftButton)
         assert view.pages.page is page and page.pending
         assert not view.document.save()
@@ -665,15 +710,18 @@ def test_edit_permission_follows_active_tab(window, qtbot):
     assert second is not first
     b = opened(qtbot, window, second)
     assert b.editable and not a.editable
+    assert second.pages.remove_button.isEnabled() and not first.pages.remove_button.isEnabled()
     assert "第一个标签" in script(qtbot, b, "document.querySelector('.ProseMirror').innerText")
     insert(qtbot, b, "第二个标签")
     window.documents.activate_view(first.id)
     qtbot.waitUntil(lambda: a.editable and not b.editable)
+    assert first.pages.remove_button.isEnabled() and not second.pages.remove_button.isEnabled()
     assert "第二个标签" in script(qtbot, a, "document.querySelector('.ProseMirror').innerText")
     assert script(qtbot, a, "document.querySelector('.ProseMirror').isContentEditable")
     assert not script(qtbot, b, "document.querySelector('.ProseMirror').isContentEditable")
     window.application._set_read_only(True)
     assert not a.editable
+    assert not first.pages.remove_button.isEnabled() and not second.pages.remove_button.isEnabled()
     window.documents.activate_view(second.id)
     window.documents.activate_view(first.id)
     assert not a.editable and not b.editable
