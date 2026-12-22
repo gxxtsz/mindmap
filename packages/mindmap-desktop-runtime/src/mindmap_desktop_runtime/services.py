@@ -1,6 +1,7 @@
 """导图应用的界面服务及 Qt 桥，资源清理由 ApplicationContext 统一拥有。"""
 
 from collections.abc import Iterable
+from contextlib import AbstractContextManager
 from dataclasses import replace
 
 from mindmap_desktop_api.qt import CommandSpec, MenuContribution, MenuLocation, PanelSpec, TitleBarItemSpec
@@ -85,6 +86,10 @@ class UiService:
     def activate_panel(self, panel_id: str, *, focus: bool = True) -> bool:
         """显示面板并沿用停靠规则。focus=False 时保留原输入焦点。"""
         return self._window.manager.activate(panel_id, focus=focus)
+
+    def defer_layout_refresh(self) -> AbstractContextManager[None]:
+        """与活动视图通知共用停靠管理器的布局更新范围，支持嵌套。"""
+        return self._window.manager.defer_layout_refresh()
 
     def set_panels_suspended(self, panel_ids: Iterable[str], suspended: bool) -> None:
         """统一校验面板标识，再批量暂停或恢复，保留用户已有的布局偏好。"""

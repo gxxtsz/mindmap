@@ -1,6 +1,7 @@
 """Qt 界面扩展声明；业务组件只接触公开桥，不访问宿主窗口实现。"""
 
 from collections.abc import Callable, Iterable
+from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import Protocol
@@ -124,6 +125,10 @@ class UiService(Protocol):
 
         面板暂停或不可用时返回 False，未知标识抛出 KeyError。
         """
+        ...
+
+    def defer_layout_refresh(self) -> AbstractContextManager[None]:
+        """合并同一轮面板调整。显隐偏好立即可读，控件和布局通知在最外层退出时统一更新。"""
         ...
 
     def set_panels_suspended(self, panel_ids: Iterable[str], suspended: bool) -> None:

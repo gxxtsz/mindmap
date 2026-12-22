@@ -11,7 +11,7 @@ from uuid import uuid4
 
 from PySide6.QtCore import QEvent, QMimeData, QObject, QStandardPaths, Qt, QTimer, Signal, Slot
 from PySide6.QtGui import QAction, QActionGroup, QDrag, QKeySequence
-from PySide6.QtWidgets import QApplication, QMenu, QTabWidget, QWidget
+from PySide6.QtWidgets import QApplication, QMenu, QTabBar, QTabWidget, QWidget
 from shiboken6 import isValid
 
 from ...storage import JsonLayoutStore
@@ -933,6 +933,7 @@ class DockManager(QObject):
 
         关闭过程中屏蔽容器临时选择通知，清理结束后统一选择剩余文档。业务可在
         can_close 中保存内容，在 on_closed 中停止计时器和订阅，控件销毁仍由本组件负责。
+        关闭正在编辑的文档时优先继续编辑同一分屏的文档，工具面板焦点不随之切换。
         """
         ids = list(dict.fromkeys(document_ids))
         documents = [(key, self.documents[key]) for key in ids]
@@ -940,6 +941,35 @@ class DockManager(QObject):
                    all(doc["closed"] or self.can_close_document(key) for key, doc in documents))
         if not allowed:
             return False
+        focus = QApplication.focusWidget()
+        group = None
+        transfer_focus = False
+        if self.active_document_id in ids:
+            current = self.documents[self.active_document_id]
+            location = self.hosts[current["host_id"]].editor.find_token(self.active_document_id)
+            if location:
+                group, index = location
+                button = group.tabBar().tabButton(index, QTabBar.ButtonPosition.RightSide)
+                page = current["widget"]
+                transfer_focus = focus is not None and (
+                    focus is page or page.isAncestorOf(focus) or focus is button)
+
+        # 原活动文档释放和下一文档激活都可能改变停靠面板，仅挂载最终布局。
+        with self.defer_layout_refresh():
+            self._remove_documents(documents, dispose)
+            self._select_remaining_document(group)
+        # 在编辑权和面板都交接完毕后同步恢复焦点，下一次按键即可交给文档的焦点代理。
+        if transfer_focus:
+            remaining = self.documents.get(self.active_document_id)
+            focus = remaining["widget"] if remaining else None
+        if (focus is not None and isValid(focus) and focus.isVisible() and focus.isEnabled()
+                and QApplication.focusWidget() is not focus):
+            focus.setFocus(Qt.FocusReason.OtherFocusReason)
+        self.schedule_save()
+        return True
+
+    def _remove_documents(self, documents, dispose):
+        """移除已通过关闭检查的所有文档，并在业务控件暂存后收起空分屏。"""
         self._closing_documents = True
         try:
             for key, doc in documents:
@@ -966,9 +996,6 @@ class DockManager(QObject):
         # 所有关闭检查和业务控件暂存均已完成，再释放空分屏并选择剩余文档。
         for host in self.hosts.values():
             host.editor._prune_empty_groups()
-        self._select_remaining_document()
-        self.schedule_save()
-        return True
 
     def _set_active_document(self, document_id):
         """记录逻辑活动文档，不移动页面或抢走侧栏输入焦点；空字符串表示没有文档。"""
@@ -986,14 +1013,14 @@ class DockManager(QObject):
             self.document_activated.emit(document_id)
             self.schedule_save()
 
-    def _select_remaining_document(self):
-        """关闭或恢复完成后保留有效活动页，否则按编辑组顺序选取一个可见文档。"""
+    def _select_remaining_document(self, preferred_group=None):
+        """保留有效活动页，否则优先选取原分屏的文档，再按编辑组顺序查找。"""
         current = self.documents.get(self.active_document_id)
         if current and not current["closed"]:
             return
         host = self.hosts.get("main")
         if host:
-            for group in host.editor.groups:
+            for group in sorted(host.editor.groups, key=lambda item: item is not preferred_group):
                 indexes = [group.currentIndex()] + list(range(group.count()))
                 for index in indexes:
                     token = group.tabBar().tabData(index) if index >= 0 else None

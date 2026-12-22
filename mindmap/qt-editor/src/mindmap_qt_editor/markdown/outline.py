@@ -14,6 +14,7 @@ class MarkdownOutline(SidebarTreeWidget):
 
     def __init__(self, parent):
         super().__init__(parent)
+        # 首次收到标题清单后再决定是否显示空提示，避免加载期间误报没有标题。
         self.setup_outline("文档中还没有标题", max_depth=6, default_depth=None)
         self.setAccessibleName("Markdown 文档大纲")
         self._items = []
@@ -24,7 +25,6 @@ class MarkdownOutline(SidebarTreeWidget):
         self.itemActivated.connect(self._jump)
         self.itemCollapsed.connect(self._expansion_changed)
         self.itemExpanded.connect(self._expansion_changed)
-        self.set_headings([])
 
     def _jump(self, item, _):
         index = item.data(0, Qt.ItemDataRole.UserRole)

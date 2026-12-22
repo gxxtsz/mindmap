@@ -1,11 +1,12 @@
 """统一管理共享文档和标签；业务模型及文件编码始终归导图应用。"""
 
 from collections import defaultdict
+from contextlib import ExitStack
 from copy import deepcopy
 from pathlib import Path
 
 from mindmap_desktop_api import Disposable, OperationResult, SavePolicy, path_key
-from PySide6.QtCore import QObject, Signal
+from PySide6.QtCore import QObject, QTimer, Signal
 from PySide6.QtWidgets import QLabel, QMessageBox, QWidget
 from shiboken6 import isValid
 
@@ -126,8 +127,13 @@ class DocumentService(QObject):
             return
         self._switching = True
         try:
-            if self.active:
-                self.active.prepare_input()
+            previous = self.active
+            if previous and not previous.prepare_input():
+                # 标签栏已切换到目标控件。取稿失败时保留原逻辑视图和编辑权，
+                # 等 Qt 完成此次选中再还原标签，避免重入或覆盖后续成功切换。
+                QTimer.singleShot(0, self, lambda: self.activate_view(previous.id)
+                                  if self.active is previous else None)
+                return
             self.active_id = view_id
             self.notify_active_changed()
             self.changed.emit()
@@ -252,10 +258,18 @@ class DocumentService(QObject):
         if self._prepared:
             return True
         targets = [self.views[key] for key in ids if key in self.views]
-        for view in targets:
-            if not view.prepare_input():
-                self.activate_view(view.id)
-                return False
+        with ExitStack() as inputs:
+            for view in targets:
+                # 关闭前须先检查整批输入。支持复用的视图可将此次确认延续到
+                # 紧随其后的文档保存；任何取消、失败或异常都会结束该作用域。
+                prepare_once = getattr(view, "prepare_input_once", None)
+                ready = inputs.enter_context(prepare_once()) if prepare_once else view.prepare_input()
+                if not ready:
+                    self.activate_view(view.id)
+                    return False
+            return self._save_closing_documents(targets, ids)
+
+    def _save_closing_documents(self, targets, ids):
         seen = set()
         for view in targets:
             document = view.document

@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+from contextlib import ExitStack
 from pathlib import Path
 
 from mindmap_desktop_api import path_key
 from mindmap_qt_editor.canvas import MindMapFileController
-from PySide6.QtCore import QObject, Qt, QTimer
+from PySide6.QtCore import QObject, Qt
 from PySide6.QtWidgets import QApplication
 
 from .views import MindMapEditorView
@@ -84,9 +85,13 @@ class MindMapSessions(QObject):
         if any(view.is_composing for view in inputs):
             self.window.show_status_message("请先完成输入法候选，再复制标签")
             return False
-        for view in inputs:
-            if not view.commit_input():
-                return False
+        with ExitStack() as prepared:
+            for view in inputs:
+                if not prepared.enter_context(view.prepare_input_once()):
+                    return False
+            return self._duplicate_prepared(source)
+
+    def _duplicate_prepared(self, source):
         state = source.capture_state()
         candidate = MindMapEditorView(self, document=source.document)
         try:
@@ -169,7 +174,7 @@ class MindMapSessions(QObject):
 
 
     def _activate(self, view):
-        """切换页面前提交原会话有效输入；侧栏获得焦点时不改变逻辑活动会话。"""
+        """文档服务已在激活前确认旧视图的输入，收到通知后移交编辑权。"""
         session_id = view.id if view is not None else ""
         if self._switching or session_id == self.active_id:
             return
@@ -178,11 +183,6 @@ class MindMapSessions(QObject):
             focus = QApplication.focusWidget()
             old = self.active
             if old and not old.disposed:
-                if not old.commit_input() and old.pages.page is not None:
-                    # 网页正在组合输入、处理图片或写入失败时保留原稿和编辑权。
-                    QTimer.singleShot(0, lambda: self.window.context.documents.activate_view(old.id)
-                                      if not old.disposed else None)
-                    return
                 old.pages.set_active_tab(False)
                 old.close_popups()
             self.active_id = session_id

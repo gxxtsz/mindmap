@@ -432,7 +432,9 @@ class NodePageHost(QStackedWidget):
                 self.canvas.show_inspiration(inspiration_root_id)
         finally:
             self._switching = False
-        self.close_page()
+        # 两条画布导航路径都已经过注册的 flush_input 守卫，拒绝时会抛出异常。
+        if self.active:
+            self._return_to_canvas()
         return True
 
     def _create_page(self, provider, record):
@@ -515,6 +517,9 @@ class NodePageHost(QStackedWidget):
         """提交草稿后返回原导图并保留视口。页面已被删除时禁止用旧稿重建页面。"""
         if not self.active or (not removed and not self.flush_input()):
             return
+        self._return_to_canvas()
+
+    def _return_to_canvas(self):
         self._release_page()
         self.setCurrentWidget(self.canvas)
         self.setFocusProxy(self.canvas)

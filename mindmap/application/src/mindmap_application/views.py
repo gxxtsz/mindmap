@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 from uuid import uuid4
 
 from mindmap_core import ChangeEvent, MindMapError
@@ -31,6 +32,7 @@ class MindMapEditorView(QObject):
         self.document = document if document is not None else MindMapDocumentHandle(owner)
         self.engine = self.document.engine
         self.disposed = False
+        self._prepared_page = None
         self._navigating_recent_page = False
         self._replaying_page_history = False
         self._last_recent_page_key = None
@@ -177,6 +179,24 @@ class MindMapEditorView(QObject):
             return False
         return self.commit_input()
 
+    @contextmanager
+    def prepare_input_once(self):
+        """复制或关闭标签时，在本次同步操作内复用刚确认的 Markdown 草稿。
+
+        首次检查仍向网页取稿，覆盖尚未上报的按键。复制后的激活和关闭时的
+        保存只能复用同一页面的确认，退出作用域后下次操作必须重新检查。
+        """
+        page = self.pages.page if self.pages.document_outline is not None else None
+        if not self.prepare_input():
+            yield False
+            return
+        previous = self._prepared_page
+        self._prepared_page = page
+        try:
+            yield True
+        finally:
+            self._prepared_page = previous
+
     def capture_state(self):
         return {"version": 1, **self.canvas.capture_page_view_state(), "extension": self.pages.capture_state()}
 
@@ -309,7 +329,9 @@ class MindMapEditorView(QObject):
         原地编辑器的完成处理会把焦点交回自己的画布。切换会话或保存其他标签时，
         必须在同一事件循环内还原原焦点，避免停靠层将旧画布再次判定为活动导图。
         """
-        if self.is_composing or not self.pages.flush_input():
+        prepared = (self._prepared_page is not None and self._prepared_page is self.pages.page
+                    and not self.pages.has_pending_input)
+        if self.is_composing or (not prepared and not self.pages.flush_input()):
             return False
         focus = QApplication.focusWidget()
         with self.engine.event_source(self.canvas.interaction_id):
@@ -379,7 +401,7 @@ class MindMapEditorView(QObject):
 
     def _navigate_favorite(self, page_id):
         """复用画布输入检查与页面现场恢复；失败后还原收藏树高亮，不伪装已经切页。"""
-        self.canvas.call(lambda: self.canvas.navigate_to(page_id))
+        self.canvas.call(lambda: self.pages.navigate_to_page(page_id))
         self._sync_favorites()
 
     def _sync_inspiration(self, *_):
@@ -414,7 +436,8 @@ class MindMapEditorView(QObject):
                     raise MindMapError("当前画布为只读模式")
                 if self.is_composing:
                     raise MindMapError("请先完成输入法候选，再操作想法")
-            self.canvas.show_inspiration(root_id)
+            if not self.pages.navigate_to_page(self.engine.inspiration_id, inspiration_root_id=root_id):
+                return
             if operation != "open":
                 self.canvas.select_nodes([root_id])
                 if operation == "attach":

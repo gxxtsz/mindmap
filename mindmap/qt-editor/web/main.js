@@ -128,8 +128,18 @@ async function start(host) {
     host.selection(epoch, sequence, ...textRange(state.selection))
   }))
 
-  function snapshot() {
+  function snapshot(knownEpoch, knownSequence) {
     if (composing || view.composing || uploading) return JSON.stringify({ busy: true })
+    const state = {
+      epoch, sequence, scroll: Math.round(scrollY), selection: visibleTextRange(view, toolbarHeight()),
+    }
+    // 宿主可能尚未收到最后一次 dirty。由编辑器核对版本，只有已提交的正文才可省略。
+    // 同步取稿已接手本轮提交。取消尚未到期的停笔提交，若写入失败，宿主
+    // 仍保留旧序号，下次读取会再次带回全文。手动查询和定时提交均不传版本。
+    if (knownEpoch === epoch) {
+      clearTimeout(timer)
+      if (knownSequence === sequence) return JSON.stringify(state)
+    }
     const images = new Set()
     view.state.doc.descendants(node => {
       if (node.type.name === 'image' || node.type.name === 'image-block') {
@@ -137,10 +147,7 @@ async function start(host) {
         if (match) images.add(match[1])
       }
     })
-    return JSON.stringify({
-      epoch, sequence, scroll: Math.round(scrollY), selection: visibleTextRange(view, toolbarHeight()),
-      source: crepe.getMarkdown(), images: Array.from(images),
-    })
+    return JSON.stringify({ ...state, source: crepe.getMarkdown(), images: Array.from(images) })
   }
 
   function scheduleCommit() {
@@ -151,6 +158,16 @@ async function start(host) {
       if (editable && sequence) host.commit(snapshot())
     }, 180)
   }
+
+  // Qt 的同步取稿请求可能先于刚发出的键盘事件到达渲染进程。让出当前任务，
+  // 先处理排队的输入，再在同一次请求中读取版本和正文。后台标签也不依赖动画帧。
+  host.requestSnapshot.connect((request, knownEpoch, knownSequence) => {
+    scheduler.postTask(() => snapshot(knownEpoch, knownSequence))
+      .then(payload => host.snapshotReady(request, payload), error => {
+        console.error(error)
+        host.snapshotReady(request, '')
+      })
+  })
 
   // 大纲和图片清单都取自 ProseMirror 语法树，代码块里的井号不会成为标题。
   // 大纲只传层级和文本，点击使用当前文档位置，重名、空标题也能精确定位。
@@ -301,6 +318,21 @@ async function start(host) {
   }
   host.editMode.connect(editMode)
   host.theme.connect(theme)
+  // WebEngine 排版结束时 Qt 仍可能只收到空白帧。等浏览器报告首次内容绘制后
+  // 再撤掉宿主提示。空白只读页等没有可绘制文字的场景也要能结束加载。
+  const painted = new PerformanceObserver(entries => {
+    if (entries.getEntriesByName('first-contentful-paint').length) finishLoading()
+  })
+  painted.observe({ type: 'paint', buffered: true })
+  let fallback
+  let rendered = false
+  function finishLoading() {
+    if (!epoch || rendered) return
+    rendered = true
+    painted.disconnect()
+    clearTimeout(fallback)
+    host.rendered(epoch)
+  }
   host.documentText.connect((version, source, scroll, dark, anchor, head) => {
     applying = true
     try {
@@ -312,6 +344,7 @@ async function start(host) {
       theme(dark)
       closeMenu()
       crepe.setMarkdown(source, { addToHistory: false, origin: 'host' })
+      if (version === 1) document.querySelector('#editor').classList.remove('loading')
       reportHistory(view.state)
       scrollTo(0, scroll)
       // 后续同步由 Crepe 根据实际修改映射原选区，不能重放旧文档坐标。
@@ -322,6 +355,9 @@ async function start(host) {
       }
       host.selection(epoch, sequence, ...textRange(view.state.selection))
       refreshOutline()
+      // 首帧通知与宿主下发新版本可能交错，旧通知会被丢弃，须确认新版本。
+      if (rendered) host.rendered(version)
+      else if (version === 1) fallback = setTimeout(finishLoading, 1000)
       const initial = view.state.selection
       requestAnimationFrame(() => {
         if (epoch !== version || sequence || target >= 0 || !initial.eq(view.state.selection)) return

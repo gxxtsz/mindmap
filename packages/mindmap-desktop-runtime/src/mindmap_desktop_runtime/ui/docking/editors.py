@@ -446,7 +446,9 @@ class EditorArea(QWidget):
         self.manager = host.manager
         self._empty_widget_factory = None
         self.setObjectName(f"editor_{host.host_id}")
-        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        # 关闭按钮只接受键盘聚焦。外层若接受点击聚焦，Qt 会在按下按钮时
+        # 先把焦点移到这里，关闭逻辑就无法区分原本在正文还是在侧栏输入。
+        self.setFocusPolicy(Qt.FocusPolicy.TabFocus)
         self._layout = QHBoxLayout(self)
         self._layout.setContentsMargins(0, 0, 0, 0)
         self._layout.setSpacing(0)

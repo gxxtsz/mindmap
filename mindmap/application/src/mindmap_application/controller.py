@@ -556,14 +556,21 @@ class MindMapController(QObject):
         self._sync_outline_actions()
         self._sync_new_inspiration_action()
         self._sync_document()
-        # 欢迎页临时暂停依赖导图的侧栏，不把“没有文档”写成用户主动隐藏面板。
-        # 关闭活动标签到下一标签的短暂空绑定不暂停，只有关闭全部导图才回欢迎页。
+        # 属性面板和大纲随同一次切页变动。先确定最终显隐，再统一挂载控件，避免
+        # 返回导图时依次为恢复属性、收起文档大纲、恢复原侧栏重排整个窗口。
         if not self._disposed:
-            self.context.ui.set_panels_suspended(("outline", "favorites", "inspiration", "recent_pages"),
-                                                 session is None)
-            self.context.ui.set_panels_suspended(("properties", "map_settings"),
-                                                 canvas is None or canvas.graph is not None)
-            self._switch_document_outline(bool(session and session.pages.document_outline is not None))
+            ui = self.context.ui
+            with ui.defer_layout_refresh():
+                # 空绑定期间面板会被禁用。先还原临时大纲，避免关闭后把它保存为
+                # 用户偏好。还有其他标签时，手动改选的侧栏要延续到下个文档。
+                if session is None and (not self.sessions or ui.panel_visible("outline")):
+                    self._switch_document_outline(False)
+                ui.set_panels_suspended(
+                    ("outline", "favorites", "inspiration", "recent_pages"), session is None)
+                ui.set_panels_suspended(
+                    ("properties", "map_settings"), canvas is None or canvas.graph is not None)
+                if session is not None:
+                    self._switch_document_outline(session.pages.document_outline is not None)
 
 
     def _set_read_only(self, checked):

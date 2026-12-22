@@ -5,6 +5,8 @@
 body { margin: 0; background: #fff; }
 html:has(body.dark) { color-scheme: dark; }
 body.dark { background: #1c1e22; }
+/* 让首次内容绘制对应实际文档，避免空编辑器的占位文字先触发通知。 */
+#editor.loading { visibility: hidden; }
 /* Qt WebEngine 默认沿用系统滚动条，应用独立切换主题时统一轨道和滑块颜色。 */
 @media (forced-colors: none) {
   ::-webkit-scrollbar { width: 10px; height: 10px; }

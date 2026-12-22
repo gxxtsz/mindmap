@@ -14,7 +14,7 @@ from PySide6.QtGui import QAction
 from PySide6.QtWebChannel import QWebChannel
 from PySide6.QtWebEngineCore import QWebEnginePage, QWebEngineSettings
 from PySide6.QtWebEngineWidgets import QWebEngineView
-from PySide6.QtWidgets import QLabel, QVBoxLayout
+from PySide6.QtWidgets import QGridLayout, QLabel
 
 from ..node_pages import NodePageContext, NodePageWidget
 from .outline import MarkdownOutline
@@ -40,6 +40,7 @@ class _Bridge(QObject):
     """
 
     documentText = Signal(int, str, int, bool, int, int)
+    requestSnapshot = Signal(int, int, int)
     editMode = Signal(bool, bool)
     historyCommand = Signal(int, str)
     theme = Signal(bool)
@@ -53,11 +54,23 @@ class _Bridge(QObject):
     def ready(self):
         """网页完成插件装配并连接信号后才下发正文，避免初始化空稿覆盖已有数据。"""
         page = self.page
-        if not page.closed:
+        if not page.closed and not page._failed:
             page.ready = True
-            page.message.hide()
             self.editMode.emit(page.editable, page.standby)
             page.send_document()
+
+    @Slot(int)
+    def rendered(self, epoch):
+        """正文和标题树都已生成，旧版本和故障前的回调不能撤掉提示。"""
+        if self.page.accepts(epoch):
+            self.page.message.hide()
+
+    @Slot(int, str)
+    def snapshotReady(self, request, payload):
+        """只交给仍在等待本次取稿的调用者。超时或关页后丢弃迟到的回复。"""
+        page = self.page
+        if not page.closed and page._request == request and page._receive is not None:
+            page._receive(payload)
 
     @Slot(str)
     def failed(self, message):
@@ -212,7 +225,9 @@ class MarkdownPage(NodePageWidget):
             action.triggered.connect(lambda checked=False, command=key: self._history(command))
             self.history_actions[key] = action
         self.ready = self.closed = self.editable = self.uploading = False
-        self._writing = self._flushing = self._dark = False
+        self._writing = self._dark = self._failed = False
+        self._request = 0
+        self._receive = None
         self.epoch = self.sequence = self.scroll = 0
         self.selection = (-1, -1)
         self.images: dict[str, Asset] = {}
@@ -220,16 +235,19 @@ class MarkdownPage(NodePageWidget):
         self.outline = MarkdownOutline(self)
         self.outline.hide()
         self.outline.state_changed.connect(context.state_changed)
-        layout = QVBoxLayout(self)
+        layout = QGridLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
-        self.message = QLabel("正在打开 Markdown 文档…", self)
-        self.message.setTextFormat(Qt.TextFormat.PlainText)
-        self.message.setWordWrap(True)
-        layout.addWidget(self.message)
         self.web = QWebEngineView(self)
         self.web.setPage(_LocalPage(self.web))
         self.web.setContextMenuPolicy(Qt.ContextMenuPolicy.NoContextMenu)
-        layout.addWidget(self.web, 1)
+        layout.addWidget(self.web, 0, 0)
+        # 提示与网页共用同一格，撤下时不改变可用高度或触发正文重新定位。
+        self.message = QLabel("正在打开 Markdown 文档…", self)
+        self.message.setTextFormat(Qt.TextFormat.PlainText)
+        self.message.setWordWrap(True)
+        self.message.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.message.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        layout.addWidget(self.message, 0, 0)
         self.setFocusProxy(self.web)
         page = self.web.page()
         page.settings().setAttribute(QWebEngineSettings.WebAttribute.LocalContentCanAccessRemoteUrls, False)
@@ -252,6 +270,9 @@ class MarkdownPage(NodePageWidget):
 
     def fail(self, message):
         """保留上次成功提交的文档及待保存状态，向用户说明编辑器故障。"""
+        if self.closed or self._failed:
+            return
+        self._failed = True
         self.ready = False
         self.refresh_history()
         self.message.setText(message)
@@ -315,7 +336,10 @@ class MarkdownPage(NodePageWidget):
 
     def apply_theme(self):
         """与宿主编辑区同步明暗主题，不重新装载文档。"""
-        self._dark = self.context.theme_color("editor-bg").lightness() < 128
+        background = self.context.theme_color("editor-bg")
+        self._dark = background.lightness() < 128
+        muted = self.context.theme_color("text-muted")
+        self.message.setStyleSheet(f"background: {background.name()}; color: {muted.name()};")
         if self.ready:
             self.bridge.theme.emit(self._dark)
 
@@ -364,9 +388,8 @@ class MarkdownPage(NodePageWidget):
         """
         if self.closed or not self.editable or not self.ready:
             return not self.pending
-        if self._flushing or self._writing:
+        if self._receive is not None or self._writing:
             return False
-        self._flushing = True
         try:
             result = []
             loop = QEventLoop()
@@ -378,7 +401,9 @@ class MarkdownPage(NodePageWidget):
                 result.append(payload)
                 loop.quit()
 
-            self.web.page().runJavaScript("window.mindmap.snapshot()", receive)
+            self._request += 1
+            self._receive = receive
+            self.bridge.requestSnapshot.emit(self._request, self.epoch, self.sequence)
             timer.start(3000)
             if not result:
                 loop.exec(QEventLoop.ProcessEventsFlag.ExcludeUserInputEvents)
@@ -388,7 +413,7 @@ class MarkdownPage(NodePageWidget):
                 return False
             return self.commit(result[0])
         finally:
-            self._flushing = False
+            self._receive = None
 
     def _source_digest(self):
         return hashlib.sha256(self._data["source"].encode()).hexdigest()

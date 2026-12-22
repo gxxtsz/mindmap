@@ -32,7 +32,9 @@ def script(qtbot, page, code):
 def opened(qtbot, window, view):
     page = view.pages.page
     assert isinstance(page, MarkdownPage), window.operation_log.plain_text()
-    qtbot.waitUntil(lambda: page.ready or "失败" in page.message.text(), timeout=10000)
+    # 通道就绪时正文还未送达。等用户能看见首帧再操作，后台标签只等通道。
+    qtbot.waitUntil(lambda: (page.ready and (not page.isVisible() or page.message.isHidden()))
+                    or "失败" in page.message.text(), timeout=10000)
     assert page.ready, window.operation_log.plain_text()
     return page
 
